@@ -157,14 +157,17 @@ export interface NetStatePacket {
   sparks?: Array<{ x: number; y: number; z: number; count: number }>;
 }
 
+export const PVP_PROTOCOL_VERSION = 2;
+
 export type NetMessage =
-  | { type: 'create_room'; robotId: string }
+  | { type: 'create_room'; robotId: string; protocol?: number }
   | { type: 'room_created'; code: string; slot: SlotId; players: RosterEntry[] }
-  | { type: 'join_room'; code: string; robotId: string }
+  | { type: 'join_room'; code: string; robotId: string; protocol?: number }
   | { type: 'room_joined'; code: string; slot: SlotId; players: RosterEntry[] }
   | { type: 'room_players'; players: RosterEntry[] }
   | { type: 'select_robot'; robotId: string }
   | { type: 'start_match'; roster: RosterEntry[] }
+  | { type: 'tap_out'; slot?: SlotId }
   | { type: 'input'; slot?: SlotId; input: ControlInput }
   | NetStatePacket
   | { type: 'rematch' }

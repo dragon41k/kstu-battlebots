@@ -1,4 +1,11 @@
-import { ControlInput, NetMessage, NetStatePacket, RosterEntry, SlotId } from '../types';
+import {
+  ControlInput,
+  NetMessage,
+  NetStatePacket,
+  PVP_PROTOCOL_VERSION,
+  RosterEntry,
+  SlotId,
+} from '../types';
 
 export interface MultiplayerCallbacks {
   onStatus: (text: string) => void;
@@ -7,6 +14,7 @@ export interface MultiplayerCallbacks {
   onRoomPlayers: (players: RosterEntry[]) => void;
   onStartMatch: (roster: RosterEntry[]) => void;
   onRemoteInput: (slot: SlotId, input: ControlInput) => void;
+  onRemoteTapOut?: (slot: SlotId) => void;
   onRemoteState: (packet: NetStatePacket) => void;
   onRematch: () => void;
   onPeerLeft: (slot: SlotId) => void;
@@ -101,6 +109,11 @@ export class MultiplayerClient {
           this.callbacks.onRemoteInput(msg.slot, msg.input);
         }
         break;
+      case 'tap_out':
+        if (msg.slot) {
+          this.callbacks.onRemoteTapOut?.(msg.slot);
+        }
+        break;
       case 'state':
         this.callbacks.onRemoteState(msg);
         break;
@@ -124,12 +137,16 @@ export class MultiplayerClient {
 
   async createRoom(serverUrl: string, robotId: string): Promise<void> {
     await this.connect(serverUrl);
-    this.send({ type: 'create_room', robotId });
+    this.send({ type: 'create_room', robotId, protocol: PVP_PROTOCOL_VERSION });
   }
 
   async joinRoom(serverUrl: string, code: string, robotId: string): Promise<void> {
     await this.connect(serverUrl);
-    this.send({ type: 'join_room', code, robotId });
+    this.send({ type: 'join_room', code, robotId, protocol: PVP_PROTOCOL_VERSION });
+  }
+
+  sendTapOut(): void {
+    this.send({ type: 'tap_out' });
   }
 
   sendSelectRobot(robotId: string): void {

@@ -11,6 +11,7 @@ const DIST_DIR = path.resolve(__dirname, '../dist');
 const PORT = Number(process.env.PORT || 8787);
 const TEAM_USER = process.env.TEAM_USER || 'kstu';
 const TEAM_PASSWORD = process.env.TEAM_PASSWORD || '';
+const PROTOCOL_VERSION = 2;
 
 const ALL_SLOTS = ['red', 'blue', 'green', 'yellow'];
 
@@ -102,7 +103,7 @@ const server = http.createServer((req, res) => {
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   res.writeHead(200, {
     'Content-Type': contentType,
-    'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+    'Cache-Control': ext === '.html' ? 'no-store, no-cache, must-revalidate' : 'public, max-age=3600',
     ...PRIVACY_HEADERS,
   });
   fs.createReadStream(filePath).pipe(res);
@@ -168,7 +169,24 @@ function broadcast(room, payload, excludeSlot = null) {
   }
 }
 
+const heartbeatTimer = setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      continue;
+    }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 25000);
+heartbeatTimer.unref();
+
 wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+
   let currentCode = null;
   let currentSlot = null;
 
@@ -181,6 +199,10 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'create_room') {
+      if (msg.protocol !== PROTOCOL_VERSION) {
+        send(ws, { type: 'error', message: 'Вышло обновление игры! Нажмите Ctrl+F5, чтобы обновить страницу.' });
+        return;
+      }
       const code = makeCode();
       currentCode = code;
       currentSlot = 'red';
@@ -193,6 +215,10 @@ wss.on('connection', (ws) => {
     }
 
     if (msg.type === 'join_room') {
+      if (msg.protocol !== PROTOCOL_VERSION) {
+        send(ws, { type: 'error', message: 'Вышло обновление игры! Нажмите Ctrl+F5, чтобы обновить страницу.' });
+        return;
+      }
       const code = String(msg.code || '').trim().toUpperCase();
       const room = rooms.get(code);
       if (!room) {
@@ -232,6 +258,14 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'rematch' && currentSlot === 'red') {
       broadcast(room, msg, 'red');
+      return;
+    }
+
+    if (msg.type === 'tap_out' && currentSlot !== 'red') {
+      const host = room.clients.get('red');
+      if (host) {
+        send(host.ws, { type: 'tap_out', slot: currentSlot });
+      }
       return;
     }
 

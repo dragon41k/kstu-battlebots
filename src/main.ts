@@ -99,6 +99,11 @@ class SimulatorApp {
       onRemoteInput: (slot, inp) => {
         this.remoteInputs[slot] = inp;
       },
+      onRemoteTapOut: (slot) => {
+        if (this.mp.isHost()) {
+          this.match.tapOut(slot, this.physics);
+        }
+      },
       onRemoteState: (pkt) => {
         this.latestRemoteState = pkt;
         if (pkt.sparks) {
@@ -131,7 +136,13 @@ class SimulatorApp {
         }
         void this.startMatchWithRoster(this.activeRoster);
       },
-      onTapOut: () => this.match.tapOut(this.getLocalSlot(), this.physics),
+      onTapOut: () => {
+        if (this.isGuestRole()) {
+          this.mp.sendTapOut();
+        } else {
+          this.match.tapOut(this.getLocalSlot(), this.physics);
+        }
+      },
       onCameraChange: (cam) => this.cameraRig.setMode(cam),
       onToggleInvert: () => this.input.toggleInvert(),
       onToggleFailsafe: () => this.input.toggleFailsafe(),
@@ -187,7 +198,11 @@ class SimulatorApp {
     };
     this.input.onTapOutHotkey = () => {
       if (this.mode !== 'training') {
-        this.match.tapOut(this.getLocalSlot(), this.physics);
+        if (this.isGuestRole()) {
+          this.mp.sendTapOut();
+        } else {
+          this.match.tapOut(this.getLocalSlot(), this.physics);
+        }
       }
     };
 
@@ -376,10 +391,12 @@ class SimulatorApp {
 
       const wrapper = new THREE.Group();
       wrapper.add(model.root);
+      const spawn = CORNER_SPAWNS[entry.slot];
+      wrapper.position.set(spawn.pos[0], 0, spawn.pos[2]);
+      wrapper.rotation.y = spawn.yaw;
       this.scene.add(wrapper);
       this.visuals[entry.slot] = { wrapper, model, spec };
 
-      const spawn = CORNER_SPAWNS[entry.slot];
       this.physics.spawnRobot(
         entry.slot,
         spec,
@@ -465,7 +482,8 @@ class SimulatorApp {
     const isGuest = this.isGuestRole();
     const localSlot = this.getLocalSlot();
     const localPhys = this.physics.getRobot(localSlot);
-    const localInput = this.input.poll(localPhys?.inverted ?? false);
+    const guestInverted = this.latestRemoteState?.hud?.robots?.[localSlot]?.inverted ?? false;
+    const localInput = this.input.poll(isGuest ? guestInverted : (localPhys?.inverted ?? false));
 
     let hudState: MatchHudState;
 
@@ -476,9 +494,9 @@ class SimulatorApp {
         this.mp.sendGuestInput(localInput);
       }
 
-      if (this.latestRemoteState) {
+      if (this.latestRemoteState?.transforms && this.latestRemoteState?.hud?.robots) {
         hudState = this.latestRemoteState.hud;
-        for (const slot of hudState.activeSlots) {
+        for (const slot of hudState.activeSlots ?? []) {
           const snap = this.latestRemoteState.transforms[slot];
           const tel = hudState.robots[slot];
           if (snap && tel) {
@@ -489,7 +507,7 @@ class SimulatorApp {
         this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
 
         let maxRatio = 0;
-        for (const slot of hudState.activeSlots) {
+        for (const slot of hudState.activeSlots ?? []) {
           const tel = hudState.robots[slot];
           if (tel && tel.weaponMaxRpm > 0) {
             maxRatio = Math.max(maxRatio, tel.weaponRpm / tel.weaponMaxRpm);
@@ -503,6 +521,10 @@ class SimulatorApp {
           const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
           this.cameraRig.update(new THREE.Vector3(...localSnap.p), fwd, dt);
         }
+      } else {
+        const spawn = CORNER_SPAWNS[localSlot];
+        const fwd = new THREE.Vector3(Math.sin(spawn.yaw), 0, Math.cos(spawn.yaw));
+        this.cameraRig.update(new THREE.Vector3(spawn.pos[0], spawn.pos[1], spawn.pos[2]), fwd, dt);
       }
     } else {
       const inputs: Partial<Record<SlotId, ControlInput>> = { red: localInput };
