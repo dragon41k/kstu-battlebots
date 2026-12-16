@@ -2,17 +2,17 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ARENA_HALF_SIZE, ARENA_HEIGHT } from '../arena/KstuArena';
 import { computeWeaponEnergyJ } from '../robot/RobotCatalog';
-import { ControlInput, RobotSpec, TransformSnapshot } from '../types';
+import { ControlInput, RobotSpec, SlotId, TransformSnapshot } from '../types';
 
 export interface ImpactEvent {
   position: THREE.Vector3;
   energyJ: number;
-  attacker: 'red' | 'blue' | 'wall';
-  defender: 'red' | 'blue' | 'prop' | 'wall';
+  attacker: SlotId | 'wall';
+  defender: SlotId | 'prop' | 'wall';
 }
 
 export interface PhysicsRobot {
-  id: 'red' | 'blue';
+  id: SlotId;
   spec: RobotSpec;
   body: RAPIER.RigidBody;
   colliderHandle: number;
@@ -41,8 +41,8 @@ export interface PhysicsProp {
 export class PhysicsWorld {
   private world!: RAPIER.World;
   private eventQueue!: RAPIER.EventQueue;
-  private robots = new Map<'red' | 'blue', PhysicsRobot>();
-  private colliderToEntity = new Map<number, { kind: 'robot'; id: 'red' | 'blue' } | { kind: 'prop'; index: number } | { kind: 'wall' }>();
+  private robots = new Map<SlotId, PhysicsRobot>();
+  private colliderToEntity = new Map<number, { kind: 'robot'; id: SlotId } | { kind: 'prop'; index: number } | { kind: 'wall' }>();
   private props: PhysicsProp[] = [];
   private elapsedSec = 0;
 
@@ -100,7 +100,7 @@ export class PhysicsWorld {
     this.props = [];
   }
 
-  spawnRobot(id: 'red' | 'blue', spec: RobotSpec, pos: THREE.Vector3, yawRad: number): PhysicsRobot {
+  spawnRobot(id: SlotId, spec: RobotSpec, pos: THREE.Vector3, yawRad: number): PhysicsRobot {
     const existing = this.robots.get(id);
     if (existing) {
       this.colliderToEntity.delete(existing.colliderHandle);
@@ -189,8 +189,12 @@ export class PhysicsWorld {
     }
   }
 
-  getRobot(id: 'red' | 'blue'): PhysicsRobot | undefined {
+  getRobot(id: SlotId): PhysicsRobot | undefined {
     return this.robots.get(id);
+  }
+
+  getAllRobots(): PhysicsRobot[] {
+    return Array.from(this.robots.values());
   }
 
   getAllProps(): PhysicsProp[] {
@@ -199,7 +203,7 @@ export class PhysicsWorld {
 
   step(
     dt: number,
-    inputs: { red?: ControlInput; blue?: ControlInput },
+    inputs: Partial<Record<SlotId, ControlInput>>,
     weaponAllowed: boolean,
     driveAllowed: boolean,
   ): ImpactEvent[] {
@@ -352,10 +356,9 @@ export class PhysicsWorld {
     const fwdA = new THREE.Vector3(0, 0, 1).applyQuaternion(quatA);
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
-    // Check opponent
-    const targetId = attacker.id === 'red' ? 'blue' : 'red';
-    const target = this.robots.get(targetId);
-    if (target) {
+    // Check all other robots in the arena
+    for (const target of this.robots.values()) {
+      if (target.id === attacker.id) continue;
       const pB = target.body.translation();
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
@@ -389,7 +392,7 @@ export class PhysicsWorld {
     }
   }
 
-  private resolveRobotVsRobot(idA: 'red' | 'blue', idB: 'red' | 'blue'): ImpactEvent | null {
+  private resolveRobotVsRobot(idA: SlotId, idB: SlotId): ImpactEvent | null {
     const a = this.robots.get(idA);
     const b = this.robots.get(idB);
     if (!a || !b) return null;
@@ -489,7 +492,7 @@ export class PhysicsWorld {
     return strongestEvent;
   }
 
-  private resolveRobotVsProp(id: 'red' | 'blue', propIdx: number): ImpactEvent | null {
+  private resolveRobotVsProp(id: SlotId, propIdx: number): ImpactEvent | null {
     const r = this.robots.get(id);
     const prop = this.props[propIdx];
     if (!r || !prop) return null;
@@ -514,7 +517,7 @@ export class PhysicsWorld {
     return null;
   }
 
-  private resolveRobotVsWall(id: 'red' | 'blue'): ImpactEvent | null {
+  private resolveRobotVsWall(id: SlotId): ImpactEvent | null {
     const r = this.robots.get(id);
     if (!r) return null;
     if (this.elapsedSec - r.lastHitAtSec < 0.2) return null;
@@ -535,7 +538,7 @@ export class PhysicsWorld {
     return null;
   }
 
-  getSnapshot(id: 'red' | 'blue'): TransformSnapshot | null {
+  getSnapshot(id: SlotId): TransformSnapshot | null {
     const r = this.robots.get(id);
     if (!r) return null;
     const t = r.body.translation();

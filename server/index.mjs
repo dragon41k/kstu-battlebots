@@ -12,6 +12,8 @@ const PORT = Number(process.env.PORT || 8787);
 const TEAM_USER = process.env.TEAM_USER || 'kstu';
 const TEAM_PASSWORD = process.env.TEAM_PASSWORD || '';
 
+const ALL_SLOTS = ['red', 'blue', 'green', 'yellow'];
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -57,7 +59,6 @@ function resolveStaticPath(urlPath) {
   const full = path.resolve(DIST_DIR, rel);
   if (!full.startsWith(DIST_DIR)) return null;
   if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
-  // SPA fallback only for extensionless routes
   if (!path.extname(rel)) {
     const indexFallback = path.join(DIST_DIR, 'index.html');
     if (fs.existsSync(indexFallback)) return indexFallback;
@@ -128,7 +129,7 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-/** @type {Map<string, { code: string; host: WebSocket; guest: WebSocket | null; hostRobotId: string; guestRobotId: string }>} */
+/** @type {Map<string, { code: string; clients: Map<string, { ws: WebSocket; robotId: string }> }>} */
 const rooms = new Map();
 
 function makeCode() {
@@ -146,9 +147,30 @@ function send(ws, payload) {
   }
 }
 
+function getPlayersRoster(room) {
+  const players = [];
+  for (const slot of ALL_SLOTS) {
+    const entry = room.clients.get(slot);
+    if (entry) {
+      players.push({ slot, robotId: entry.robotId });
+    }
+  }
+  return players;
+}
+
+function broadcast(room, payload, excludeSlot = null) {
+  const raw = JSON.stringify(payload);
+  for (const [slot, entry] of room.clients.entries()) {
+    if (slot === excludeSlot) continue;
+    if (entry.ws && entry.ws.readyState === WebSocket.OPEN) {
+      entry.ws.send(raw);
+    }
+  }
+}
+
 wss.on('connection', (ws) => {
   let currentCode = null;
-  let role = null;
+  let currentSlot = null;
 
   ws.on('message', (raw) => {
     let msg;
@@ -161,15 +183,12 @@ wss.on('connection', (ws) => {
     if (msg.type === 'create_room') {
       const code = makeCode();
       currentCode = code;
-      role = 'host';
-      rooms.set(code, {
-        code,
-        host: ws,
-        guest: null,
-        hostRobotId: msg.robotId || 'bars_v',
-        guestRobotId: 'tulpar_h',
-      });
-      send(ws, { type: 'room_created', code, role: 'host' });
+      currentSlot = 'red';
+      const clients = new Map();
+      clients.set('red', { ws, robotId: msg.robotId || 'bars_v' });
+      const room = { code, clients };
+      rooms.set(code, room);
+      send(ws, { type: 'room_created', code, slot: 'red', players: getPlayersRoster(room) });
       return;
     }
 
@@ -180,63 +199,66 @@ wss.on('connection', (ws) => {
         send(ws, { type: 'error', message: `Комната ${code} не найдена` });
         return;
       }
-      if (room.guest) {
-        send(ws, { type: 'error', message: `Комната ${code} уже заполнена` });
+      const freeSlot = ALL_SLOTS.find((s) => s !== 'red' && !room.clients.has(s));
+      if (!freeSlot) {
+        send(ws, { type: 'error', message: `Комната ${code} заполнена (максимум 4 игрока)` });
         return;
       }
       currentCode = code;
-      role = 'guest';
-      room.guest = ws;
-      room.guestRobotId = msg.robotId || 'tulpar_h';
-      send(ws, { type: 'room_joined', code, role: 'guest', hostRobotId: room.hostRobotId });
-      send(room.host, { type: 'peer_joined', guestRobotId: room.guestRobotId });
+      currentSlot = freeSlot;
+      room.clients.set(freeSlot, { ws, robotId: msg.robotId || 'tulpar_h' });
+      const players = getPlayersRoster(room);
+      send(ws, { type: 'room_joined', code, slot: freeSlot, players });
+      broadcast(room, { type: 'room_players', players }, freeSlot);
       return;
     }
 
     const room = currentCode ? rooms.get(currentCode) : null;
-    if (!room) return;
+    if (!room || !currentSlot) return;
 
     if (msg.type === 'select_robot') {
-      if (role === 'host') {
-        room.hostRobotId = msg.robotId;
-        send(room.guest, { type: 'peer_robot', robotId: msg.robotId });
-      } else {
-        room.guestRobotId = msg.robotId;
-        send(room.host, { type: 'peer_robot', robotId: msg.robotId });
+      const entry = room.clients.get(currentSlot);
+      if (entry) {
+        entry.robotId = msg.robotId;
+        broadcast(room, { type: 'room_players', players: getPlayersRoster(room) });
       }
       return;
     }
 
-    if (msg.type === 'start_match' && role === 'host') {
-      send(room.guest, msg);
+    if (msg.type === 'start_match' && currentSlot === 'red') {
+      broadcast(room, msg, 'red');
       return;
     }
 
-    if (msg.type === 'rematch' && role === 'host') {
-      send(room.guest, msg);
+    if (msg.type === 'rematch' && currentSlot === 'red') {
+      broadcast(room, msg, 'red');
       return;
     }
 
-    if (msg.type === 'input' && role === 'guest') {
-      send(room.host, msg);
+    if (msg.type === 'input' && currentSlot !== 'red') {
+      const host = room.clients.get('red');
+      if (host) {
+        send(host.ws, { type: 'input', slot: currentSlot, input: msg.input });
+      }
       return;
     }
 
-    if (msg.type === 'state' && role === 'host') {
-      send(room.guest, msg);
+    if (msg.type === 'state' && currentSlot === 'red') {
+      broadcast(room, msg, 'red');
     }
   });
 
   ws.on('close', () => {
-    if (!currentCode) return;
+    if (!currentCode || !currentSlot) return;
     const room = rooms.get(currentCode);
     if (!room) return;
-    if (role === 'host') {
-      send(room.guest, { type: 'peer_left' });
+    if (currentSlot === 'red') {
+      broadcast(room, { type: 'peer_left', slot: 'red' }, 'red');
       rooms.delete(currentCode);
-    } else if (role === 'guest') {
-      room.guest = null;
-      send(room.host, { type: 'peer_left' });
+    } else {
+      room.clients.delete(currentSlot);
+      broadcast(room, { type: 'peer_left', slot: currentSlot });
+      broadcast(room, { type: 'room_players', players: getPlayersRoster(room) });
     }
   });
 });

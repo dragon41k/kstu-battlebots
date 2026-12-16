@@ -157,6 +157,8 @@ export function buildKstuArena(): ArenaBuildResult {
 
   makeStartZone(-3.0, -3.0, 0xef4444); // Red corner
   makeStartZone(3.0, 3.0, 0x3b82f6);   // Blue corner
+  makeStartZone(-3.0, 3.0, 0x22c55e);  // Green corner (Rumble slot 3)
+  makeStartZone(3.0, -3.0, 0xeab308);  // Yellow corner (Rumble slot 4)
 
   // 0.5m Steel Kickplates (6mm steel bumper around 8x8m perimeter)
   const kickMat = new THREE.MeshStandardMaterial({

@@ -1,35 +1,43 @@
-import { ControlInput, NetMessage, NetStatePacket } from '../types';
+import { ControlInput, NetMessage, NetStatePacket, RosterEntry, SlotId } from '../types';
 
 export interface MultiplayerCallbacks {
   onStatus: (text: string) => void;
-  onRoomCreated: (code: string) => void;
-  onRoomJoined: (code: string, hostRobotId: string) => void;
-  onPeerJoined: (guestRobotId: string) => void;
-  onPeerRobot: (robotId: string) => void;
-  onStartMatch: (hostRobotId: string, guestRobotId: string) => void;
-  onRemoteInput: (input: ControlInput) => void;
+  onRoomCreated: (code: string, slot: SlotId, players: RosterEntry[]) => void;
+  onRoomJoined: (code: string, slot: SlotId, players: RosterEntry[]) => void;
+  onRoomPlayers: (players: RosterEntry[]) => void;
+  onStartMatch: (roster: RosterEntry[]) => void;
+  onRemoteInput: (slot: SlotId, input: ControlInput) => void;
   onRemoteState: (packet: NetStatePacket) => void;
   onRematch: () => void;
-  onPeerLeft: () => void;
+  onPeerLeft: (slot: SlotId) => void;
   onError: (message: string) => void;
 }
 
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
-  private role: 'host' | 'guest' | null = null;
+  private slot: SlotId | null = null;
   private roomCode: string | null = null;
+  private players: RosterEntry[] = [];
   private callbacks: MultiplayerCallbacks;
 
   constructor(callbacks: MultiplayerCallbacks) {
     this.callbacks = callbacks;
   }
 
-  getRole(): 'host' | 'guest' | null {
-    return this.role;
+  getSlot(): SlotId | null {
+    return this.slot;
+  }
+
+  isHost(): boolean {
+    return this.slot === 'red';
   }
 
   getRoomCode(): string | null {
     return this.roomCode;
+  }
+
+  getPlayers(): RosterEntry[] {
+    return this.players;
   }
 
   isConnected(): boolean {
@@ -70,26 +78,28 @@ export class MultiplayerClient {
   private handleMessage(msg: NetMessage): void {
     switch (msg.type) {
       case 'room_created':
-        this.role = 'host';
+        this.slot = msg.slot;
         this.roomCode = msg.code;
-        this.callbacks.onRoomCreated(msg.code);
+        this.players = msg.players;
+        this.callbacks.onRoomCreated(msg.code, msg.slot, msg.players);
         break;
       case 'room_joined':
-        this.role = 'guest';
+        this.slot = msg.slot;
         this.roomCode = msg.code;
-        this.callbacks.onRoomJoined(msg.code, msg.hostRobotId);
+        this.players = msg.players;
+        this.callbacks.onRoomJoined(msg.code, msg.slot, msg.players);
         break;
-      case 'peer_joined':
-        this.callbacks.onPeerJoined(msg.guestRobotId);
-        break;
-      case 'peer_robot':
-        this.callbacks.onPeerRobot(msg.robotId);
+      case 'room_players':
+        this.players = msg.players;
+        this.callbacks.onRoomPlayers(msg.players);
         break;
       case 'start_match':
-        this.callbacks.onStartMatch(msg.hostRobotId, msg.guestRobotId);
+        this.callbacks.onStartMatch(msg.roster);
         break;
       case 'input':
-        this.callbacks.onRemoteInput(msg.input);
+        if (msg.slot) {
+          this.callbacks.onRemoteInput(msg.slot, msg.input);
+        }
         break;
       case 'state':
         this.callbacks.onRemoteState(msg);
@@ -98,7 +108,7 @@ export class MultiplayerClient {
         this.callbacks.onRematch();
         break;
       case 'peer_left':
-        this.callbacks.onPeerLeft();
+        this.callbacks.onPeerLeft(msg.slot);
         break;
       case 'error':
         this.callbacks.onError(msg.message);
@@ -126,8 +136,8 @@ export class MultiplayerClient {
     this.send({ type: 'select_robot', robotId });
   }
 
-  sendStartMatch(hostRobotId: string, guestRobotId: string): void {
-    this.send({ type: 'start_match', hostRobotId, guestRobotId });
+  sendStartMatch(roster: RosterEntry[]): void {
+    this.send({ type: 'start_match', roster });
   }
 
   sendGuestInput(input: ControlInput): void {
@@ -147,7 +157,8 @@ export class MultiplayerClient {
       this.ws.close();
       this.ws = null;
     }
-    this.role = null;
+    this.slot = null;
     this.roomCode = null;
+    this.players = [];
   }
 }

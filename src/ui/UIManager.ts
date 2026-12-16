@@ -11,6 +11,9 @@ import {
   MatchHudState,
   MixerMode,
   RobotSpec,
+  RobotTelemetry,
+  SLOT_LABELS,
+  SlotId,
 } from '../types';
 
 export interface UIHandlers {
@@ -24,6 +27,7 @@ export interface UIHandlers {
   onResetTraining: () => void;
   onToggleMute: () => boolean;
   onSelectMode: (mode: GameMode) => void;
+  onSelectAiCount: (count: 2 | 3 | 4) => void;
   onSelectPlayerRobot: (robotId: string) => void;
   onSelectOpponentRobot: (robotId: string) => void;
   onCustomModelSelected: (file: File) => Promise<void>;
@@ -45,6 +49,7 @@ export class UIManager {
   private selectedMode: GameMode = 'training';
   private selectedRobotId = ROBOT_CATALOG[0].id;
   private calPollHandle: number | null = null;
+  private renderedSlotsKey = '';
 
   constructor(input: InputManager, handlers: UIHandlers) {
     this.input = input;
@@ -79,6 +84,13 @@ export class UIManager {
         document.getElementById('pvp-options')!.classList.toggle('hidden', mode !== 'pvp');
         this.handlers.onSelectMode(mode);
       });
+    });
+
+    // AI count selector (2, 3, 4)
+    const aiCountSelect = document.getElementById('ai-count-select') as HTMLSelectElement;
+    aiCountSelect.addEventListener('change', () => {
+      const val = Number(aiCountSelect.value);
+      this.handlers.onSelectAiCount(val === 4 ? 4 : val === 3 ? 3 : 2);
     });
 
     // Opponent select
@@ -269,11 +281,66 @@ export class UIManager {
     this.menuEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
     this.resultEl.classList.add('hidden');
+    this.renderedSlotsKey = '';
 
     const isTraining = this.selectedMode === 'training';
-    document.getElementById('hud-blue-card')!.classList.toggle('hidden', isTraining);
     document.getElementById('btn-reset-training')!.classList.toggle('hidden', !isTraining);
     document.getElementById('btn-tapout')!.classList.toggle('hidden', isTraining);
+  }
+
+  private ensureSlotCards(slots: SlotId[]): void {
+    const key = slots.join(',');
+    if (key === this.renderedSlotsKey) return;
+    this.renderedSlotsKey = key;
+
+    const leftContainer = document.getElementById('hud-teams-left')!;
+    const rightContainer = document.getElementById('hud-teams-right')!;
+    leftContainer.innerHTML = '';
+    rightContainer.innerHTML = '';
+
+    const makeCard = (slot: SlotId): HTMLElement => {
+      const energyFillClass = slot === 'red' || slot === 'yellow' ? 'amber' : 'cyan';
+      const card = document.createElement('div');
+      card.className = `team-card ${slot}`;
+      card.id = `hud-card-${slot}`;
+      card.innerHTML = `
+        <div class="team-header">
+          <span class="team-name" id="hud-${slot}-name">${SLOT_LABELS[slot].toUpperCase()}</span>
+          <span class="team-hp" id="hud-${slot}-hp">100%</span>
+        </div>
+        <div class="bar-track"><div class="bar-fill ${slot}" id="hud-${slot}-hp-bar"></div></div>
+        <div class="telemetry-row">
+          <span id="hud-${slot}-energy">0.0 / 10.0 кДж</span>
+          <span id="hud-${slot}-rpm">0 об/мин</span>
+          <span id="hud-${slot}-speed">0.0 м/с</span>
+        </div>
+        <div class="bar-track energy"><div class="bar-fill ${energyFillClass}" id="hud-${slot}-energy-bar"></div></div>
+      `;
+      return card;
+    };
+
+    for (const slot of slots) {
+      const card = makeCard(slot);
+      if (slot === 'red' || slot === 'green') {
+        leftContainer.appendChild(card);
+      } else {
+        rightContainer.appendChild(card);
+      }
+    }
+  }
+
+  private updateSlotCard(t: RobotTelemetry): void {
+    const card = document.getElementById(`hud-card-${t.id}`);
+    if (!card) return;
+    card.classList.toggle('eliminated', t.eliminated);
+    document.getElementById(`hud-${t.id}-name`)!.textContent = `${t.name} (${SLOT_LABELS[t.id]})`;
+    const pct = Math.max(0, Math.round((t.hp / t.maxHp) * 100));
+    document.getElementById(`hud-${t.id}-hp`)!.textContent = t.eliminated ? 'ВЫБЫЛ' : `${pct}%`;
+    (document.getElementById(`hud-${t.id}-hp-bar`) as HTMLElement).style.width = `${pct}%`;
+    document.getElementById(`hud-${t.id}-energy`)!.textContent = `${(t.weaponEnergyJ / 1000).toFixed(2)} / 10.0 кДж`;
+    document.getElementById(`hud-${t.id}-rpm`)!.textContent = `${t.weaponRpm} об/мин`;
+    document.getElementById(`hud-${t.id}-speed`)!.textContent = `${t.speedMps.toFixed(1)} м/с`;
+    (document.getElementById(`hud-${t.id}-energy-bar`) as HTMLElement).style.width = `${Math.min(100, (t.weaponEnergyJ / 10_000) * 100)}%`;
   }
 
   updateHud(state: MatchHudState, localInvert: boolean, localFailsafe: boolean): void {
@@ -287,49 +354,30 @@ export class UIManager {
     document.getElementById('hud-timer')!.textContent =
       state.mode === 'training' ? 'ПОЛИГОН' : formatTime(state.remainingSec);
 
-    // Signal column lamps
     document.getElementById('lamp-red')!.classList.toggle('on', state.signalLight === 'red');
     document.getElementById('lamp-yellow')!.classList.toggle('on', state.signalLight === 'yellow');
     document.getElementById('lamp-green')!.classList.toggle('on', state.signalLight === 'green');
     document.getElementById('hud-signal-text')!.textContent =
       state.signalLight === 'green' ? 'БОЙ' : state.signalLight === 'yellow' ? 'ГОТОВНОСТЬ' : 'СТОП';
 
-    // Red corner
-    document.getElementById('hud-red-name')!.textContent = state.red.name;
-    const redPct = Math.round((state.red.hp / state.red.maxHp) * 100);
-    document.getElementById('hud-red-hp')!.textContent = `${redPct}%`;
-    (document.getElementById('hud-red-hp-bar') as HTMLElement).style.width = `${redPct}%`;
-    document.getElementById('hud-red-energy')!.textContent = `${(state.red.weaponEnergyJ / 1000).toFixed(2)} / 10.0 кДж`;
-    document.getElementById('hud-red-rpm')!.textContent = `${state.red.weaponRpm} об/мин`;
-    document.getElementById('hud-red-speed')!.textContent = `${state.red.speedMps.toFixed(1)} м/с`;
-    (document.getElementById('hud-red-energy-bar') as HTMLElement).style.width = `${Math.min(100, (state.red.weaponEnergyJ / 10_000) * 100)}%`;
+    this.ensureSlotCards(state.activeSlots);
+    for (const slot of state.activeSlots) {
+      const t = state.robots[slot];
+      if (t) this.updateSlotCard(t);
+    }
 
-    // Blue corner
-    document.getElementById('hud-blue-name')!.textContent = state.blue.name;
-    const bluePct = Math.round((state.blue.hp / state.blue.maxHp) * 100);
-    document.getElementById('hud-blue-hp')!.textContent = `${bluePct}%`;
-    (document.getElementById('hud-blue-hp-bar') as HTMLElement).style.width = `${bluePct}%`;
-    document.getElementById('hud-blue-energy')!.textContent = `${(state.blue.weaponEnergyJ / 1000).toFixed(2)} / 10.0 кДж`;
-    document.getElementById('hud-blue-rpm')!.textContent = `${state.blue.weaponRpm} об/мин`;
-    document.getElementById('hud-blue-speed')!.textContent = `${state.blue.speedMps.toFixed(1)} м/с`;
-    (document.getElementById('hud-blue-energy-bar') as HTMLElement).style.width = `${Math.min(100, (state.blue.weaponEnergyJ / 10_000) * 100)}%`;
-
-    // Center banners (Countdown / KO / Pin)
     let banner = '';
     if (state.phase === 'countdown') {
       banner = state.countdownValue > 0 ? `ОТСЧЁТ: ${state.countdownValue}` : 'СТАРТ!';
     } else if (state.koTarget) {
-      const who = state.koTarget === 'red' ? 'КРАСНЫЙ' : 'СИНИЙ';
-      banner = `ОТСЧЁТ НОКАУТА (${who}): ${Math.ceil(state.koCountdownSec)}`;
+      banner = `ОТСЧЁТ НОКАУТА (${SLOT_LABELS[state.koTarget].toUpperCase()}): ${Math.ceil(state.koCountdownSec)}`;
     } else if (state.pinHolder && state.pinSec >= 4.0) {
-      const who = state.pinHolder === 'red' ? 'КРАСНЫЙ' : 'СИНИЙ';
-      banner = `УДЕРЖАНИЕ (${who}): ${state.pinSec.toFixed(1)} / 10.0 с — ОТПУСТИТЬ!`;
+      banner = `УДЕРЖАНИЕ (${SLOT_LABELS[state.pinHolder].toUpperCase()}): ${state.pinSec.toFixed(1)} / 10.0 с — ОТПУСТИТЬ!`;
     }
 
     this.bannerEl.classList.toggle('hidden', banner.length === 0);
     if (banner) this.bannerEl.textContent = banner;
 
-    // Status pills
     const diag = this.input.getDiagnostic();
     const rcPill = document.getElementById('pill-rc')!;
     rcPill.textContent = diag.connected ? `Пульт: ${diag.name.slice(0, 24)}` : 'Пульт: клавиатура';
@@ -350,12 +398,8 @@ export class UIManager {
   private showResultModal(state: MatchHudState): void {
     if (!this.resultEl.classList.contains('hidden') || !state.result) return;
     const res = state.result;
-    const titleMap = {
-      red: 'ПОБЕДА КРАСНОГО УГЛА',
-      blue: 'ПОБЕДА СИНЕГО УГЛА',
-      draw: 'НИЧЬЯ',
-    };
-    document.getElementById('result-title')!.textContent = titleMap[res.winner];
+    document.getElementById('result-title')!.textContent =
+      res.winner === 'draw' ? 'НИЧЬЯ' : `ПОБЕДА: ${SLOT_LABELS[res.winner].toUpperCase()} УГОЛ`;
     document.getElementById('result-reason')!.textContent = res.reason;
 
     const judgesEl = document.getElementById('result-judges')!;

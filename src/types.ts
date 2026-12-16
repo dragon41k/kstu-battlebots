@@ -8,6 +8,22 @@ export type MixerMode = 'arcade' | 'tank';
 
 export type SignalLightState = 'red' | 'yellow' | 'green';
 
+export type SlotId = 'red' | 'blue' | 'green' | 'yellow';
+
+export const ALL_SLOTS: SlotId[] = ['red', 'blue', 'green', 'yellow'];
+
+export const SLOT_LABELS: Record<SlotId, string> = {
+  red: 'Красный',
+  blue: 'Синий',
+  green: 'Зелёный',
+  yellow: 'Жёлтый',
+};
+
+export interface RosterEntry {
+  slot: SlotId;
+  robotId: string;
+}
+
 export type MatchPhase =
   | 'menu'
   | 'countdown'
@@ -70,7 +86,7 @@ export interface CalibrationConfig {
 }
 
 export interface RobotTelemetry {
-  id: 'red' | 'blue';
+  id: SlotId;
   name: string;
   hp: number;
   maxHp: number;
@@ -81,6 +97,7 @@ export interface RobotTelemetry {
   weaponActive: boolean;
   inverted: boolean;
   failsafe: boolean;
+  eliminated: boolean;
   immobilizedSec: number;
   pinningSec: number;
   damageDealt: number;
@@ -99,7 +116,7 @@ export interface JudgeBreakdown {
 }
 
 export interface MatchResult {
-  winner: 'red' | 'blue' | 'draw';
+  winner: SlotId | 'draw';
   reason: string;
   judges?: JudgeBreakdown[];
   redTotal?: number;
@@ -112,13 +129,13 @@ export interface MatchHudState {
   signalLight: SignalLightState;
   countdownValue: number; // 3, 2, 1, 0
   remainingSec: number;   // 180 -> 0
-  koTarget: 'red' | 'blue' | null;
+  activeSlots: SlotId[];
+  koTarget: SlotId | null;
   koCountdownSec: number; // 10 -> 0
-  pinHolder: 'red' | 'blue' | null;
+  pinHolder: SlotId | null;
   pinSec: number;         // 0 -> 10
-  pinWarnings: { red: number; blue: number };
-  red: RobotTelemetry;
-  blue: RobotTelemetry;
+  pinWarnings: Record<SlotId, number>;
+  robots: Partial<Record<SlotId, RobotTelemetry>>;
   result: MatchResult | null;
 }
 
@@ -135,23 +152,21 @@ export interface TransformSnapshot {
 export interface NetStatePacket {
   type: 'state';
   seq: number;
-  red: TransformSnapshot;
-  blue: TransformSnapshot;
+  transforms: Partial<Record<SlotId, TransformSnapshot>>;
   hud: MatchHudState;
   sparks?: Array<{ x: number; y: number; z: number; count: number }>;
 }
 
 export type NetMessage =
   | { type: 'create_room'; robotId: string }
-  | { type: 'room_created'; code: string; role: 'host' }
+  | { type: 'room_created'; code: string; slot: SlotId; players: RosterEntry[] }
   | { type: 'join_room'; code: string; robotId: string }
-  | { type: 'room_joined'; code: string; role: 'guest'; hostRobotId: string }
-  | { type: 'peer_joined'; guestRobotId: string }
+  | { type: 'room_joined'; code: string; slot: SlotId; players: RosterEntry[] }
+  | { type: 'room_players'; players: RosterEntry[] }
   | { type: 'select_robot'; robotId: string }
-  | { type: 'peer_robot'; robotId: string }
-  | { type: 'start_match'; hostRobotId: string; guestRobotId: string }
-  | { type: 'input'; input: ControlInput }
+  | { type: 'start_match'; roster: RosterEntry[] }
+  | { type: 'input'; slot?: SlotId; input: ControlInput }
   | NetStatePacket
   | { type: 'rematch' }
-  | { type: 'peer_left' }
+  | { type: 'peer_left'; slot: SlotId }
   | { type: 'error'; message: string };

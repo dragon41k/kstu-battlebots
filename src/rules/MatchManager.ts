@@ -2,42 +2,53 @@ import * as THREE from 'three';
 import { PhysicsRobot, PhysicsWorld } from '../physics/PhysicsWorld';
 import { computeWeaponEnergyJ } from '../robot/RobotCatalog';
 import {
+  ALL_SLOTS,
   GameMode,
   JudgeBreakdown,
   MatchHudState,
   MatchResult,
   RobotTelemetry,
+  SLOT_LABELS,
+  SlotId,
 } from '../types';
 
 const MATCH_DURATION_SEC = 180; // Rule 6.4: 3 minutes clean time
 const KO_THRESHOLD_SEC = 10;    // Rule 7.1: 10s count for immobilization
 const PIN_LIMIT_SEC = 10;       // Rule 7.2: max 10s pin
 
+function emptySlotRecord<T>(val: T): Record<SlotId, T> {
+  return { red: val, blue: val, green: val, yellow: val };
+}
+
 export class MatchManager {
   private mode: GameMode = 'training';
   private phase: MatchHudState['phase'] = 'menu';
+  private activeSlots: SlotId[] = ['red'];
   private countdownTimer = 3.0;
   private lastCountdownInt = 4;
   private remainingSec = MATCH_DURATION_SEC;
 
-  private immobilizedSec = { red: 0, blue: 0 };
-  private controlSec = { red: 0, blue: 0 };
-  private pinHolder: 'red' | 'blue' | null = null;
+  private immobilizedSec: Record<SlotId, number> = emptySlotRecord(0);
+  private controlSec: Record<SlotId, number> = emptySlotRecord(0);
+  private eliminated: Record<SlotId, boolean> = emptySlotRecord(false);
+  private pinHolder: SlotId | null = null;
   private pinSec = 0;
-  private pinWarnings = { red: 0, blue: 0 };
+  private pinWarnings: Record<SlotId, number> = emptySlotRecord(0);
   private pinWarnedThisHold = false;
   private result: MatchResult | null = null;
 
   onTone?: (freq: number, dur?: number) => void;
 
-  start(mode: GameMode): void {
+  start(mode: GameMode, activeSlots: SlotId[] = ['red', 'blue']): void {
     this.mode = mode;
+    this.activeSlots = [...activeSlots];
     this.remainingSec = MATCH_DURATION_SEC;
-    this.immobilizedSec = { red: 0, blue: 0 };
-    this.controlSec = { red: 0, blue: 0 };
+    this.immobilizedSec = emptySlotRecord(0);
+    this.controlSec = emptySlotRecord(0);
+    this.eliminated = emptySlotRecord(false);
     this.pinHolder = null;
     this.pinSec = 0;
-    this.pinWarnings = { red: 0, blue: 0 };
+    this.pinWarnings = emptySlotRecord(0);
     this.pinWarnedThisHold = false;
     this.result = null;
 
@@ -61,7 +72,6 @@ export class MatchManager {
   }
 
   isWeaponAllowed(): boolean {
-    // Rule 6.2: weapon may not spin up before "Старт"
     return this.phase === 'fighting';
   }
 
@@ -69,13 +79,20 @@ export class MatchManager {
     return this.phase === 'fighting';
   }
 
-  tapOut(quitter: 'red' | 'blue'): void {
+  tapOut(quitter: SlotId, physics?: PhysicsWorld): void {
     if (this.phase !== 'fighting' && this.phase !== 'countdown') return;
-    const winner = quitter === 'red' ? 'blue' : 'red';
-    this.finishMatch({
-      winner,
-      reason: quitter === 'red' ? 'Сдача Красного угла (п. 7.3)' : 'Сдача Синего угла (п. 7.3)',
-    });
+    if (this.activeSlots.length <= 2) {
+      const winner = this.activeSlots.find((s) => s !== quitter) ?? 'blue';
+      this.finishMatch({
+        winner,
+        reason: `Сдача угла «${SLOT_LABELS[quitter]}» (п. 7.3)`,
+      });
+    } else {
+      this.eliminated[quitter] = true;
+      const r = physics?.getRobot(quitter);
+      if (r) r.hp = 0;
+      this.onTone?.(300, 0.2);
+    }
   }
 
   private finishMatch(res: MatchResult): void {
@@ -85,8 +102,9 @@ export class MatchManager {
   }
 
   update(dt: number, physics: PhysicsWorld): MatchHudState {
-    const red = physics.getRobot('red');
-    const blue = physics.getRobot('blue');
+    const activeRobots = this.activeSlots
+      .map((s) => physics.getRobot(s))
+      .filter((r): r is PhysicsRobot => Boolean(r));
 
     if (this.phase === 'countdown') {
       this.countdownTimer -= dt;
@@ -100,32 +118,58 @@ export class MatchManager {
         this.phase = 'fighting';
         this.onTone?.(880, 0.25);
       }
-    } else if (this.phase === 'fighting' && this.mode !== 'training') {
+    } else if (this.phase === 'fighting' && this.mode !== 'training' && activeRobots.length >= 2) {
       this.remainingSec = Math.max(0, this.remainingSec - dt);
 
-      if (red && blue) {
-        this.trackImmobilization(dt, red, blue);
-        this.trackPinAndControl(dt, red, blue);
+      this.trackImmobilization(dt, activeRobots);
+      this.trackPinAndControl(dt, activeRobots);
 
-        if (red.hp <= 0) {
-          this.finishMatch({ winner: 'blue', reason: 'Критические повреждения Красного (KO)' });
-        } else if (blue.hp <= 0) {
-          this.finishMatch({ winner: 'red', reason: 'Критические повреждения Синего (KO)' });
-        } else if (this.immobilizedSec.red >= KO_THRESHOLD_SEC) {
-          this.finishMatch({ winner: 'blue', reason: 'Нокаут: Красный обездвижен 10 с (п. 7.1)' });
-        } else if (this.immobilizedSec.blue >= KO_THRESHOLD_SEC) {
-          this.finishMatch({ winner: 'red', reason: 'Нокаут: Синий обездвижен 10 с (п. 7.1)' });
+      // Eliminate KO'd robots
+      for (const r of activeRobots) {
+        if (this.eliminated[r.id]) continue;
+        if (r.hp <= 0 || this.immobilizedSec[r.id] >= KO_THRESHOLD_SEC) {
+          this.eliminated[r.id] = true;
+          r.hp = 0;
+          if (this.activeSlots.length === 2) {
+            const winner = this.activeSlots.find((s) => s !== r.id) ?? 'red';
+            const reason =
+              this.immobilizedSec[r.id] >= KO_THRESHOLD_SEC
+                ? `Нокаут: ${SLOT_LABELS[r.id]} обездвижен 10 с (п. 7.1)`
+                : `Критические повреждения (${SLOT_LABELS[r.id]}, KO)`;
+            this.finishMatch({ winner, reason });
+            break;
+          }
+        }
+      }
+
+      // Check Rumble winner if 3 or 4 slots
+      if (this.phase === 'fighting' && this.activeSlots.length > 2) {
+        const alive = activeRobots.filter((r) => !this.eliminated[r.id]);
+        if (alive.length === 1) {
+          this.finishMatch({
+            winner: alive[0].id,
+            reason: `Последний уцелевший робот: ${alive[0].spec.name} (${SLOT_LABELS[alive[0].id]})`,
+          });
+        } else if (alive.length === 0) {
+          this.finishMatch({ winner: 'draw', reason: 'Все роботы выбыли одновременно' });
         } else if (this.remainingSec <= 0) {
+          this.finishRumbleByPoints(alive);
+        }
+      } else if (this.phase === 'fighting' && this.remainingSec <= 0 && activeRobots.length === 2) {
+        const red = physics.getRobot(this.activeSlots[0]);
+        const blue = physics.getRobot(this.activeSlots[1]);
+        if (red && blue) {
           this.finishByJudges(red, blue);
         }
       }
     }
 
-    return this.buildHudState(red, blue);
+    return this.buildHudState(physics);
   }
 
-  private trackImmobilization(dt: number, red: PhysicsRobot, blue: PhysicsRobot): void {
-    for (const r of [red, blue]) {
+  private trackImmobilization(dt: number, robots: PhysicsRobot[]): void {
+    for (const r of robots) {
+      if (this.eliminated[r.id]) continue;
       const lv = r.body.linvel();
       const av = r.body.angvel();
       const speed = Math.hypot(lv.x, lv.z) + Math.abs(av.y) * 0.2;
@@ -137,44 +181,70 @@ export class MatchManager {
     }
   }
 
-  private trackPinAndControl(dt: number, red: PhysicsRobot, blue: PhysicsRobot): void {
-    const pR = red.body.translation();
-    const pB = blue.body.translation();
-    const posR = new THREE.Vector3(pR.x, 0, pR.z);
-    const posB = new THREE.Vector3(pB.x, 0, pB.z);
-    const dist = posR.distanceTo(posB);
+  private trackPinAndControl(dt: number, robots: PhysicsRobot[]): void {
+    const alive = robots.filter((r) => !this.eliminated[r.id]);
+    if (alive.length < 2) return;
 
-    // Center control bonus
-    if (posR.length() < posB.length()) {
-      this.controlSec.red += dt * 0.4;
-    } else {
-      this.controlSec.blue += dt * 0.4;
+    // Center control bonus to robot closest to center
+    let centerWinner = alive[0];
+    let minCenterDist = Infinity;
+    for (const r of alive) {
+      const p = r.body.translation();
+      const d = Math.hypot(p.x, p.z);
+      if (d < minCenterDist) {
+        minCenterDist = d;
+        centerWinner = r;
+      }
+    }
+    this.controlSec[centerWinner.id] += dt * 0.4;
+
+    // Check pairwise wall pinning
+    let foundPinHolder: SlotId | null = null;
+    for (let i = 0; i < alive.length && !foundPinHolder; i++) {
+      for (let j = i + 1; j < alive.length && !foundPinHolder; j++) {
+        const a = alive[i];
+        const b = alive[j];
+        const pA = a.body.translation();
+        const pB = b.body.translation();
+        const posA = new THREE.Vector3(pA.x, 0, pA.z);
+        const posB = new THREE.Vector3(pB.x, 0, pB.z);
+        if (posA.distanceTo(posB) < 1.05) {
+          const aWall = Math.max(Math.abs(posA.x), Math.abs(posA.z)) > 3.25;
+          const bWall = Math.max(Math.abs(posB.x), Math.abs(posB.z)) > 3.25;
+          if (aWall || bWall) {
+            foundPinHolder =
+              bWall && !aWall ? a.id : aWall && !bWall ? b.id : posA.length() < posB.length() ? a.id : b.id;
+          }
+        }
+      }
     }
 
-    const rNearWall = Math.max(Math.abs(posR.x), Math.abs(posR.z)) > 3.25;
-    const bNearWall = Math.max(Math.abs(posB.x), Math.abs(posB.z)) > 3.25;
-
-    if (dist < 1.05 && (rNearWall || bNearWall)) {
-      const holder: 'red' | 'blue' = bNearWall && !rNearWall ? 'red' : rNearWall && !bNearWall ? 'blue' : posR.length() < posB.length() ? 'red' : 'blue';
-      if (this.pinHolder === holder) {
+    if (foundPinHolder) {
+      if (this.pinHolder === foundPinHolder) {
         this.pinSec += dt;
       } else {
-        this.pinHolder = holder;
+        this.pinHolder = foundPinHolder;
         this.pinSec = dt;
         this.pinWarnedThisHold = false;
       }
-      this.controlSec[holder] += dt;
+      this.controlSec[foundPinHolder] += dt;
 
       if (this.pinSec >= PIN_LIMIT_SEC && !this.pinWarnedThisHold) {
         this.pinWarnedThisHold = true;
-        this.pinWarnings[holder] += 1;
+        this.pinWarnings[foundPinHolder] += 1;
         this.onTone?.(350, 0.2);
-        if (this.pinWarnings[holder] >= 2) {
-          const winner = holder === 'red' ? 'blue' : 'red';
-          this.finishMatch({
-            winner,
-            reason: `Дисквалификация за повторный отказ отпустить соперника (п. 7.2)`,
-          });
+        if (this.pinWarnings[foundPinHolder] >= 2) {
+          if (this.activeSlots.length === 2) {
+            const winner = this.activeSlots.find((s) => s !== foundPinHolder) ?? 'red';
+            this.finishMatch({
+              winner,
+              reason: `Дисквалификация (${SLOT_LABELS[foundPinHolder]}) за повторный отказ отпустить соперника (п. 7.2)`,
+            });
+          } else {
+            this.eliminated[foundPinHolder] = true;
+            const r = robots.find((x) => x.id === foundPinHolder);
+            if (r) r.hp = 0;
+          }
         }
       }
     } else {
@@ -184,14 +254,31 @@ export class MatchManager {
     }
   }
 
+  private finishRumbleByPoints(alive: PhysicsRobot[]): void {
+    const scored = alive
+      .map((r) => ({
+        robot: r,
+        score: Math.round(r.damageDealt * 2 + this.controlSec[r.id] + r.hp * 0.5 + r.aggressionHits * 3),
+      }))
+      .sort((a, b) => b.score - a.score);
+
+    const summary = scored
+      .map((s) => `${s.robot.spec.name} (${SLOT_LABELS[s.robot.id]}): ${s.score}`)
+      .join(' · ');
+
+    this.finishMatch({
+      winner: scored[0].robot.id,
+      reason: `Решение судей Rumble (3:00): ${summary}`,
+    });
+  }
+
   private finishByJudges(red: PhysicsRobot, blue: PhysicsRobot): void {
-    // Rule 7.5: 3 independent judges, each splits 9 points (Damage 4, Control 3, Aggression 2) = 27 total
     const totalDmg = Math.max(1, red.damageDealt + blue.damageDealt);
-    const totalCtrl = Math.max(1, this.controlSec.red + this.controlSec.blue);
+    const totalCtrl = Math.max(1, this.controlSec[red.id] + this.controlSec[blue.id]);
     const totalAgg = Math.max(1, red.aggressionHits + blue.aggressionHits + 2);
 
     const redDmgRatio = red.damageDealt / totalDmg;
-    const redCtrlRatio = this.controlSec.red / totalCtrl;
+    const redCtrlRatio = this.controlSec[red.id] / totalCtrl;
     const redAggRatio = (red.aggressionHits + 1) / totalAgg;
 
     const split = (ratio: number, maxPts: number, jitter: number): [number, number] => {
@@ -218,7 +305,7 @@ export class MatchManager {
 
     const redTotal = judges.reduce((s, j) => s + j.redDamage + j.redControl + j.redAggression, 0);
     const blueTotal = judges.reduce((s, j) => s + j.blueDamage + j.blueControl + j.blueAggression, 0);
-    const winner = redTotal > blueTotal ? 'red' : blueTotal > redTotal ? 'blue' : 'draw';
+    const winner = redTotal > blueTotal ? red.id : blueTotal > redTotal ? blue.id : 'draw';
 
     this.finishMatch({
       winner,
@@ -229,11 +316,11 @@ export class MatchManager {
     });
   }
 
-  private toTelemetry(id: 'red' | 'blue', r?: PhysicsRobot): RobotTelemetry {
+  private toTelemetry(id: SlotId, r?: PhysicsRobot): RobotTelemetry {
     if (!r) {
       return {
         id,
-        name: id === 'red' ? 'Красный' : 'Синий',
+        name: SLOT_LABELS[id],
         hp: 100,
         maxHp: 100,
         speedMps: 0,
@@ -243,6 +330,7 @@ export class MatchManager {
         weaponActive: false,
         inverted: false,
         failsafe: false,
+        eliminated: this.eliminated[id],
         immobilizedSec: 0,
         pinningSec: 0,
         damageDealt: 0,
@@ -265,6 +353,7 @@ export class MatchManager {
       weaponActive: r.weaponRpm > 200 || r.weaponLiftRad > 0.05,
       inverted: r.inverted,
       failsafe: r.failsafe,
+      eliminated: this.eliminated[id],
       immobilizedSec: this.immobilizedSec[id],
       pinningSec: this.pinHolder === id ? this.pinSec : 0,
       damageDealt: r.damageDealt,
@@ -273,16 +362,23 @@ export class MatchManager {
     };
   }
 
-  private buildHudState(red?: PhysicsRobot, blue?: PhysicsRobot): MatchHudState {
-    const koTarget: 'red' | 'blue' | null =
-      this.immobilizedSec.red >= 2.5
-        ? 'red'
-        : this.immobilizedSec.blue >= 2.5
-          ? 'blue'
-          : null;
-    const koCountdownSec = koTarget
-      ? Math.max(0, KO_THRESHOLD_SEC - this.immobilizedSec[koTarget])
-      : 0;
+  private buildHudState(physics: PhysicsWorld): MatchHudState {
+    let koTarget: SlotId | null = null;
+    let maxImmob = 2.5;
+    for (const slot of this.activeSlots) {
+      if (!this.eliminated[slot] && this.immobilizedSec[slot] >= maxImmob) {
+        maxImmob = this.immobilizedSec[slot];
+        koTarget = slot;
+      }
+    }
+    const koCountdownSec = koTarget ? Math.max(0, KO_THRESHOLD_SEC - this.immobilizedSec[koTarget]) : 0;
+
+    const robots: Partial<Record<SlotId, RobotTelemetry>> = {};
+    for (const slot of ALL_SLOTS) {
+      if (this.activeSlots.includes(slot)) {
+        robots[slot] = this.toTelemetry(slot, physics.getRobot(slot));
+      }
+    }
 
     return {
       phase: this.phase,
@@ -295,13 +391,13 @@ export class MatchManager {
             : 'red',
       countdownValue: Math.ceil(this.countdownTimer),
       remainingSec: this.remainingSec,
+      activeSlots: [...this.activeSlots],
       koTarget,
       koCountdownSec,
       pinHolder: this.pinHolder,
       pinSec: this.pinSec,
       pinWarnings: { ...this.pinWarnings },
-      red: this.toTelemetry('red', red),
-      blue: this.toTelemetry('blue', blue),
+      robots,
       result: this.result,
     };
   }

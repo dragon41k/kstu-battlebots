@@ -11,19 +11,7 @@
     <!-- IN-MATCH HUD -->
     <div id="hud" class="hud hidden">
       <div class="hud-top">
-        <div class="team-card red">
-          <div class="team-header">
-            <span class="team-name" id="hud-red-name">КРАСНЫЙ</span>
-            <span class="team-hp" id="hud-red-hp">100%</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill red" id="hud-red-hp-bar"></div></div>
-          <div class="telemetry-row">
-            <span id="hud-red-energy">0.0 / 10.0 кДж</span>
-            <span id="hud-red-rpm">0 об/мин</span>
-            <span id="hud-red-speed">0.0 м/с</span>
-          </div>
-          <div class="bar-track energy"><div class="bar-fill amber" id="hud-red-energy-bar"></div></div>
-        </div>
+        <div class="hud-teams" id="hud-teams-left"></div>
 
         <div class="center-clock">
           <div class="signal-pill" id="hud-signal-pill">
@@ -36,19 +24,7 @@
           <div class="mode-badge" id="hud-mode-label">РЕГЛАМЕНТ КГТУ v2 · ≤54,4 кг · ≤10 кДж</div>
         </div>
 
-        <div class="team-card blue" id="hud-blue-card">
-          <div class="team-header">
-            <span class="team-name" id="hud-blue-name">СИНИЙ</span>
-            <span class="team-hp" id="hud-blue-hp">100%</span>
-          </div>
-          <div class="bar-track"><div class="bar-fill blue" id="hud-blue-hp-bar"></div></div>
-          <div class="telemetry-row">
-            <span id="hud-blue-energy">0.0 / 10.0 кДж</span>
-            <span id="hud-blue-rpm">0 об/мин</span>
-            <span id="hud-blue-speed">0.0 м/с</span>
-          </div>
-          <div class="bar-track energy"><div class="bar-fill cyan" id="hud-blue-energy-bar"></div></div>
-        </div>
+        <div class="hud-teams" id="hud-teams-right"></div>
       </div>
 
       <div id="hud-banner" class="hud-banner hidden">3</div>
@@ -96,12 +72,19 @@
             <h2>1. Режим симуляции</h2>
             <div class="mode-tabs" id="mode-tabs">
               <button data-mode="training" class="active">Тренировка / Полигон</button>
-              <button data-mode="ai">Бой с ИИ (3:00)</button>
-              <button data-mode="pvp">Онлайн PvP 1 на 1</button>
+              <button data-mode="ai">Бой с ИИ (до 4)</button>
+              <button data-mode="pvp">Онлайн PvP (до 4)</button>
             </div>
 
             <div id="ai-options" class="sub-box hidden">
-              <label>Соперник (Синий угол):
+              <label>Формат боя:
+                <select id="ai-count-select">
+                  <option value="2">2 робота (1 на 1)</option>
+                  <option value="3">3 робота (1 на 1 на 1)</option>
+                  <option value="4">4 робота (1 на 1 на 1 на 1)</option>
+                </select>
+              </label>
+              <label>Основной соперник (Синий угол):
                 <select id="ai-opponent-select"></select>
               </label>
             </div>

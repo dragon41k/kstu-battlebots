@@ -7,20 +7,38 @@ export class BotAI {
 
   computeInput(
     self: PhysicsRobot,
-    target: PhysicsRobot,
+    opponents: PhysicsRobot[],
     pinSec: number,
     dt: number,
   ): ControlInput {
+    const alive = opponents.filter((o) => o.id !== self.id && o.hp > 0);
+    if (alive.length === 0 || self.hp <= 0) {
+      return { throttle: 0, steer: 0, weapon: 0, invertDrive: false, failsafe: false };
+    }
+
+    const pSelf = self.body.translation();
+    const posSelf = new THREE.Vector3(pSelf.x, 0, pSelf.z);
+
+    // Pick closest active opponent
+    let target = alive[0];
+    let bestDist = Infinity;
+    for (const cand of alive) {
+      const pC = cand.body.translation();
+      const d = posSelf.distanceTo(new THREE.Vector3(pC.x, 0, pC.z));
+      if (d < bestDist) {
+        bestDist = d;
+        target = cand;
+      }
+    }
+
     // Obey KSTU Rule 7.2: release opponent before hitting 10s pin limit
     if (pinSec > 6.8 && this.backOffTimer <= 0) {
       this.backOffTimer = 1.6;
     }
 
-    const pSelf = self.body.translation();
     const pTarget = target.body.translation();
     const qSelf = self.body.rotation();
 
-    const posSelf = new THREE.Vector3(pSelf.x, 0, pSelf.z);
     const posTarget = new THREE.Vector3(pTarget.x, 0, pTarget.z);
     const quat = new THREE.Quaternion(qSelf.x, qSelf.y, qSelf.z, qSelf.w);
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
@@ -31,7 +49,6 @@ export class BotAI {
     const dist = toTarget.length();
     const dirToTarget = dist > 0.01 ? toTarget.clone().normalize() : forward.clone();
 
-    // Signed yaw angle between forward and target
     const crossY = forward.x * dirToTarget.z - forward.z * dirToTarget.x;
     const dot = THREE.MathUtils.clamp(forward.dot(dirToTarget), -1, 1);
     const angleErr = Math.atan2(crossY, dot);
@@ -47,7 +64,6 @@ export class BotAI {
       };
     }
 
-    // Spinners spin up continuously; flippers fire when aligned & close
     let weapon = 0;
     if (self.spec.weaponType === 'vert_spinner' || self.spec.weaponType === 'horiz_spinner') {
       weapon = 1.0;
@@ -55,7 +71,6 @@ export class BotAI {
       weapon = 1.0;
     }
 
-    // Wait briefly to spin up if spinner is cold and far away
     const needsSpinUp =
       (self.spec.weaponType === 'vert_spinner' || self.spec.weaponType === 'horiz_spinner') &&
       self.weaponRpm < self.spec.weaponMaxRpm * 0.45 &&

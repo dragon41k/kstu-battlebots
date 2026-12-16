@@ -16,12 +16,16 @@ import {
 import { getRobotSpecById, ROBOT_CATALOG } from './robot/RobotCatalog';
 import { MatchManager } from './rules/MatchManager';
 import {
+  ALL_SLOTS,
   CameraMode,
   ControlInput,
   GameMode,
   MatchHudState,
   NetStatePacket,
   RobotSpec,
+  RosterEntry,
+  SLOT_LABELS,
+  SlotId,
   TransformSnapshot,
 } from './types';
 import { UIManager } from './ui/UIManager';
@@ -32,6 +36,13 @@ interface VisualRobot {
   spec: RobotSpec;
 }
 
+const CORNER_SPAWNS: Record<SlotId, { pos: [number, number, number]; yaw: number }> = {
+  red: { pos: [-2.85, 0.14, -2.85], yaw: Math.PI * 0.25 },
+  blue: { pos: [2.85, 0.14, 2.85], yaw: -Math.PI * 0.75 },
+  green: { pos: [-2.85, 0.14, 2.85], yaw: Math.PI * 0.75 },
+  yellow: { pos: [2.85, 0.14, -2.85], yaw: -Math.PI * 0.25 },
+};
+
 class SimulatorApp {
   private scene = new THREE.Scene();
   private renderer: THREE.WebGLRenderer;
@@ -40,24 +51,20 @@ class SimulatorApp {
   private input = new InputManager();
   private physics = new PhysicsWorld();
   private match = new MatchManager();
-  private botAI = new BotAI();
+  private aiControllers: Partial<Record<SlotId, BotAI>> = {};
   private ui!: UIManager;
   private mp!: MultiplayerClient;
 
   private arenaSignal!: { setState: (s: 'red' | 'yellow' | 'green') => void };
   private mode: GameMode = 'training';
+  private aiCount: 2 | 3 | 4 = 2;
   private playerSpec: RobotSpec = structuredClone(ROBOT_CATALOG[0]);
   private opponentSpec: RobotSpec = structuredClone(ROBOT_CATALOG[1]);
   private customModelFile: File | null = null;
 
-  private visuals: { red?: VisualRobot; blue?: VisualRobot } = {};
-  private remoteGuestInput: ControlInput = {
-    throttle: 0,
-    steer: 0,
-    weapon: 0,
-    invertDrive: false,
-    failsafe: false,
-  };
+  private activeRoster: RosterEntry[] = [{ slot: 'red', robotId: ROBOT_CATALOG[0].id }];
+  private visuals: Partial<Record<SlotId, VisualRobot>> = {};
+  private remoteInputs: Partial<Record<SlotId, ControlInput>> = {};
   private latestRemoteState: NetStatePacket | null = null;
   private netSendTimer = 0;
   private netSeq = 0;
@@ -75,28 +82,22 @@ class SimulatorApp {
 
     this.mp = new MultiplayerClient({
       onStatus: (text) => this.ui.setPvpStatus(text),
-      onRoomCreated: (code) => {
-        this.ui.setPvpStatus(`Комната создана! Код для друга: ${code}. Нажмите «ВЫЕХАТЬ НА АРЕНУ», когда второй пилот войдёт.`);
+      onRoomCreated: (code, _slot, players) => {
+        this.renderRoomRoster(code, players, true);
       },
-      onRoomJoined: (code, hostRobotId) => {
-        this.opponentSpec = structuredClone(getRobotSpecById(hostRobotId));
-        this.ui.setPvpStatus(`Вы вошли в комнату ${code} (Синий угол). Ожидаем старт от хоста...`);
+      onRoomJoined: (code, _slot, players) => {
+        this.renderRoomRoster(code, players, false);
       },
-      onPeerJoined: (guestRobotId) => {
-        this.opponentSpec = structuredClone(getRobotSpecById(guestRobotId));
-        this.ui.setPvpStatus(`Второй пилот подключился (${this.opponentSpec.name})! Можно начинать матч.`);
+      onRoomPlayers: (players) => {
+        const code = this.mp.getRoomCode() ?? '----';
+        this.renderRoomRoster(code, players, this.mp.isHost());
       },
-      onPeerRobot: (robotId) => {
-        this.opponentSpec = structuredClone(getRobotSpecById(robotId));
-      },
-      onStartMatch: (hostRobotId, guestRobotId) => {
+      onStartMatch: (roster) => {
         this.mode = 'pvp';
-        this.opponentSpec = structuredClone(getRobotSpecById(hostRobotId));
-        this.playerSpec = structuredClone(getRobotSpecById(guestRobotId));
-        void this.startMatchInternal();
+        void this.startMatchWithRoster(roster);
       },
-      onRemoteInput: (inp) => {
-        this.remoteGuestInput = inp;
+      onRemoteInput: (slot, inp) => {
+        this.remoteInputs[slot] = inp;
       },
       onRemoteState: (pkt) => {
         this.latestRemoteState = pkt;
@@ -107,10 +108,14 @@ class SimulatorApp {
         }
       },
       onRematch: () => {
-        void this.startMatchInternal();
+        void this.startMatchWithRoster(this.activeRoster);
       },
-      onPeerLeft: () => {
-        this.ui.setPvpStatus('Второй пилот отключился.');
+      onPeerLeft: (slot) => {
+        if (slot === 'red') {
+          this.ui.setPvpStatus('Хост закрыл комнату.');
+        } else {
+          delete this.remoteInputs[slot];
+        }
       },
       onError: (msg) => {
         this.ui.setPvpStatus(`Ошибка: ${msg}`);
@@ -121,12 +126,12 @@ class SimulatorApp {
       onStartMatch: () => void this.handleStartButton(),
       onReturnToMenu: () => this.returnToMenu(),
       onRematch: () => {
-        if (this.mode === 'pvp' && this.mp.getRole() === 'host') {
+        if (this.mode === 'pvp' && this.mp.isHost()) {
           this.mp.sendRematch();
         }
-        void this.startMatchInternal();
+        void this.startMatchWithRoster(this.activeRoster);
       },
-      onTapOut: () => this.match.tapOut(this.isGuestRole() ? 'blue' : 'red'),
+      onTapOut: () => this.match.tapOut(this.getLocalSlot(), this.physics),
       onCameraChange: (cam) => this.cameraRig.setMode(cam),
       onToggleInvert: () => this.input.toggleInvert(),
       onToggleFailsafe: () => this.input.toggleFailsafe(),
@@ -138,6 +143,9 @@ class SimulatorApp {
       },
       onSelectMode: (mode) => {
         this.mode = mode;
+      },
+      onSelectAiCount: (count) => {
+        this.aiCount = count;
       },
       onSelectPlayerRobot: (robotId) => {
         this.customModelFile = null;
@@ -179,12 +187,12 @@ class SimulatorApp {
     };
     this.input.onTapOutHotkey = () => {
       if (this.mode !== 'training') {
-        this.match.tapOut(this.isGuestRole() ? 'blue' : 'red');
+        this.match.tapOut(this.getLocalSlot(), this.physics);
       }
     };
 
-    // Spawn showcase robots in arena for background preview behind menu
-    await this.spawnSceneRobots(false);
+    // Showcase preview behind menu
+    await this.spawnSceneRobots([{ slot: 'red', robotId: this.playerSpec.id }], false);
     this.animate();
   }
 
@@ -208,6 +216,25 @@ class SimulatorApp {
     };
     window.addEventListener('resize', onViewportResize);
     document.addEventListener('fullscreenchange', onViewportResize);
+  }
+
+  private renderRoomRoster(code: string, players: RosterEntry[], isHost: boolean): void {
+    const mySlot = this.mp.getSlot();
+    const list = players
+      .map((p) => {
+        const name = getRobotSpecById(p.robotId).name;
+        const you = p.slot === mySlot ? ' (Вы)' : '';
+        return `${SLOT_LABELS[p.slot]}${you}: ${name}`;
+      })
+      .join(' · ');
+
+    const tail = isHost
+      ? players.length >= 2
+        ? 'Можно стартовать сейчас (пустые слоты пропустятся) или ждать до 4 игроков.'
+        : 'Ждём минимум 1 соперника (можно до 4 игроков).'
+      : 'Ожидаем старт от хоста (Красный)...';
+
+    this.ui.setPvpStatus(`Комната ${code} (${players.length}/4): ${list}. ${tail}`);
   }
 
   private setupRendererAndLights(): void {
@@ -234,36 +261,84 @@ class SimulatorApp {
     this.scene.add(rimLight);
   }
 
+  private getLocalSlot(): SlotId {
+    if (this.mode === 'pvp') {
+      return this.mp.getSlot() ?? 'red';
+    }
+    return 'red';
+  }
+
   private isGuestRole(): boolean {
-    return this.mode === 'pvp' && this.mp.getRole() === 'guest';
+    return this.mode === 'pvp' && !this.mp.isHost();
+  }
+
+  private buildAiRoster(): RosterEntry[] {
+    const roster: RosterEntry[] = [{ slot: 'red', robotId: this.playerSpec.id }];
+    const pool = [
+      this.opponentSpec.id,
+      ...ROBOT_CATALOG.map((r) => r.id).filter((id) => id !== this.opponentSpec.id),
+    ];
+    for (let i = 1; i < this.aiCount; i++) {
+      roster.push({
+        slot: ALL_SLOTS[i],
+        robotId: pool[(i - 1) % pool.length],
+      });
+    }
+    return roster;
   }
 
   private async handleStartButton(): Promise<void> {
     this.fx.unlockAudio();
-    if (this.mode === 'pvp') {
-      if (this.mp.getRole() === 'host') {
-        this.mp.sendStartMatch(this.playerSpec.id, this.opponentSpec.id);
-      } else if (this.mp.getRole() === 'guest') {
-        this.ui.setPvpStatus('Вы подключены как гость — дождитесь старта от хоста.');
-        return;
-      } else {
-        this.ui.setPvpStatus('Сначала создайте комнату или войдите по коду!');
+    if (this.mode === 'training') {
+      await this.startMatchWithRoster([{ slot: 'red', robotId: this.playerSpec.id }]);
+      return;
+    }
+
+    if (this.mode === 'ai') {
+      await this.startMatchWithRoster(this.buildAiRoster());
+      return;
+    }
+
+    // PvP
+    if (this.mp.isHost()) {
+      const players = this.mp.getPlayers();
+      if (players.length < 2) {
+        this.ui.setPvpStatus('Нужно минимум 2 игрока (или запустите «Бой с ИИ»).');
         return;
       }
+      this.mp.sendStartMatch(players);
+      await this.startMatchWithRoster(players);
+    } else if (this.mp.isConnected()) {
+      this.ui.setPvpStatus('Вы подключены как гость — дождитесь старта от хоста.');
+    } else {
+      this.ui.setPvpStatus('Сначала создайте комнату или войдите по коду!');
     }
-    await this.startMatchInternal();
   }
 
-  private async startMatchInternal(): Promise<void> {
+  private async startMatchWithRoster(roster: RosterEntry[]): Promise<void> {
     this.input.clearDisconnectFailsafe();
     this.latestRemoteState = null;
+    this.remoteInputs = {};
+    this.activeRoster = roster;
 
-    await this.spawnSceneRobots(this.mode === 'training');
-    this.match.start(this.mode);
+    this.aiControllers = {};
+    if (this.mode === 'ai') {
+      for (const entry of roster) {
+        if (entry.slot !== 'red') {
+          this.aiControllers[entry.slot] = new BotAI();
+        }
+      }
+    }
+
+    await this.spawnSceneRobots(roster, this.mode === 'training');
+    this.match.start(
+      this.mode,
+      roster.map((r) => r.slot),
+    );
     this.ui.showMatchHud();
 
-    // Default to operator booth matching the pilot's corner
-    const cam: CameraMode = this.isGuestRole() ? 'booth2' : 'booth1';
+    const localSlot = this.getLocalSlot();
+    const cam: CameraMode = localSlot === 'blue' || localSlot === 'green' ? 'booth2' : 'booth1';
     this.cameraRig.setMode(cam);
     this.ui.setActiveCameraButton(cam);
   }
@@ -276,40 +351,41 @@ class SimulatorApp {
   }
 
   private clearVisuals(): void {
-    if (this.visuals.red) this.scene.remove(this.visuals.red.wrapper);
-    if (this.visuals.blue) this.scene.remove(this.visuals.blue.wrapper);
+    for (const v of Object.values(this.visuals)) {
+      if (v) this.scene.remove(v.wrapper);
+    }
     this.visuals = {};
     this.physics.clearRobots();
     this.physics.clearProps(this.scene);
   }
 
-  private async spawnSceneRobots(withTrainingProps: boolean): Promise<void> {
+  private async spawnSceneRobots(roster: RosterEntry[], withTrainingProps: boolean): Promise<void> {
     this.clearVisuals();
+    const localSlot = this.getLocalSlot();
 
-    const redSpec = this.isGuestRole() ? this.opponentSpec : this.playerSpec;
-    const blueSpec = this.isGuestRole() ? this.playerSpec : this.opponentSpec;
+    for (const entry of roster) {
+      const isLocal = entry.slot === localSlot;
+      const spec = isLocal
+        ? this.playerSpec
+        : structuredClone(getRobotSpecById(entry.robotId));
 
-    const loadModel = async (spec: RobotSpec, useCustom: boolean): Promise<LoadedRobotModel> => {
-      if (useCustom && this.customModelFile) {
-        return loadCustomRobotFile(this.customModelFile, spec);
-      }
-      return loadRobotModelFromUrl(spec.modelUrl, spec);
-    };
+      const model: LoadedRobotModel =
+        isLocal && this.customModelFile
+          ? await loadCustomRobotFile(this.customModelFile, spec)
+          : await loadRobotModelFromUrl(spec.modelUrl, spec);
 
-    const redModel = await loadModel(redSpec, !this.isGuestRole());
-    const redWrapper = new THREE.Group();
-    redWrapper.add(redModel.root);
-    this.scene.add(redWrapper);
-    this.visuals.red = { wrapper: redWrapper, model: redModel, spec: redSpec };
-    this.physics.spawnRobot('red', redSpec, new THREE.Vector3(-2.85, 0.14, -2.85), Math.PI * 0.25);
+      const wrapper = new THREE.Group();
+      wrapper.add(model.root);
+      this.scene.add(wrapper);
+      this.visuals[entry.slot] = { wrapper, model, spec };
 
-    if (this.mode !== 'training') {
-      const blueModel = await loadModel(blueSpec, this.isGuestRole());
-      const blueWrapper = new THREE.Group();
-      blueWrapper.add(blueModel.root);
-      this.scene.add(blueWrapper);
-      this.visuals.blue = { wrapper: blueWrapper, model: blueModel, spec: blueSpec };
-      this.physics.spawnRobot('blue', blueSpec, new THREE.Vector3(2.85, 0.14, 2.85), -Math.PI * 0.75);
+      const spawn = CORNER_SPAWNS[entry.slot];
+      this.physics.spawnRobot(
+        entry.slot,
+        spec,
+        new THREE.Vector3(spawn.pos[0], spawn.pos[1], spawn.pos[2]),
+        spawn.yaw,
+      );
     }
 
     if (withTrainingProps) {
@@ -337,7 +413,12 @@ class SimulatorApp {
     }
   }
 
-  private applySnapshotToVisual(vis: VisualRobot | undefined, snap: TransformSnapshot, weaponActive: boolean, failsafe: boolean): void {
+  private applySnapshotToVisual(
+    vis: VisualRobot | undefined,
+    snap: TransformSnapshot,
+    weaponActive: boolean,
+    failsafe: boolean,
+  ): void {
     if (!vis) return;
     vis.wrapper.position.set(snap.p[0], snap.p[1] - vis.spec.dimensions.height * 0.48, snap.p[2]);
     vis.wrapper.quaternion.set(snap.q[0], snap.q[1], snap.q[2], snap.q[3]);
@@ -374,7 +455,6 @@ class SimulatorApp {
     this.lastTime = now;
 
     if (this.match.getPhase() === 'menu') {
-      // Gentle showcase orbit around arena while in menu
       const t = now * 0.00025;
       this.cameraRig.camera.position.set(Math.cos(t) * 6.5, 4.1, Math.sin(t) * 6.5);
       this.cameraRig.camera.lookAt(0, 0.3, 0);
@@ -383,14 +463,13 @@ class SimulatorApp {
     }
 
     const isGuest = this.isGuestRole();
-    const localPhysId: 'red' | 'blue' = isGuest ? 'blue' : 'red';
-    const localPhys = this.physics.getRobot(localPhysId);
+    const localSlot = this.getLocalSlot();
+    const localPhys = this.physics.getRobot(localSlot);
     const localInput = this.input.poll(localPhys?.inverted ?? false);
 
     let hudState: MatchHudState;
 
     if (isGuest) {
-      // Guest sends inputs & applies authoritative snapshots from Host
       this.netSendTimer += dt;
       if (this.netSendTimer >= 1 / 60) {
         this.netSendTimer = 0;
@@ -399,38 +478,55 @@ class SimulatorApp {
 
       if (this.latestRemoteState) {
         hudState = this.latestRemoteState.hud;
-        this.applySnapshotToVisual(this.visuals.red, this.latestRemoteState.red, hudState.red.weaponActive, hudState.red.failsafe);
-        this.applySnapshotToVisual(this.visuals.blue, this.latestRemoteState.blue, hudState.blue.weaponActive, hudState.blue.failsafe);
+        for (const slot of hudState.activeSlots) {
+          const snap = this.latestRemoteState.transforms[slot];
+          const tel = hudState.robots[slot];
+          if (snap && tel) {
+            this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
+          }
+        }
         this.arenaSignal.setState(hudState.signalLight);
         this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
 
-        const maxRatio = Math.max(
-          hudState.red.weaponMaxRpm > 0 ? hudState.red.weaponRpm / hudState.red.weaponMaxRpm : 0,
-          hudState.blue.weaponMaxRpm > 0 ? hudState.blue.weaponRpm / hudState.blue.weaponMaxRpm : 0,
-        );
+        let maxRatio = 0;
+        for (const slot of hudState.activeSlots) {
+          const tel = hudState.robots[slot];
+          if (tel && tel.weaponMaxRpm > 0) {
+            maxRatio = Math.max(maxRatio, tel.weaponRpm / tel.weaponMaxRpm);
+          }
+        }
         this.fx.updateSpinnerHum(maxRatio);
 
-        const p = this.latestRemoteState.blue.p;
-        const q = new THREE.Quaternion(...this.latestRemoteState.blue.q);
-        const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
-        this.cameraRig.update(new THREE.Vector3(...p), fwd, dt);
+        const localSnap = this.latestRemoteState.transforms[localSlot];
+        if (localSnap) {
+          const q = new THREE.Quaternion(...localSnap.q);
+          const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+          this.cameraRig.update(new THREE.Vector3(...localSnap.p), fwd, dt);
+        }
       }
     } else {
-      // Authoritative local / AI / PvP-host simulation
-      let blueInput: ControlInput | undefined;
-      if (this.mode === 'ai') {
-        const redR = this.physics.getRobot('red');
-        const blueR = this.physics.getRobot('blue');
-        if (redR && blueR && this.match.isDriveAllowed()) {
-          blueInput = this.botAI.computeInput(blueR, redR, 0, dt);
+      const inputs: Partial<Record<SlotId, ControlInput>> = { red: localInput };
+      const allRobots = this.physics.getAllRobots();
+
+      if (this.mode === 'ai' && this.match.isDriveAllowed()) {
+        for (const r of allRobots) {
+          if (r.id === 'red') continue;
+          const ai = this.aiControllers[r.id];
+          if (ai) {
+            inputs[r.id] = ai.computeInput(r, allRobots, 0, dt);
+          }
         }
       } else if (this.mode === 'pvp') {
-        blueInput = this.remoteGuestInput;
+        for (const entry of this.activeRoster) {
+          if (entry.slot !== 'red' && this.remoteInputs[entry.slot]) {
+            inputs[entry.slot] = this.remoteInputs[entry.slot];
+          }
+        }
       }
 
       const impacts = this.physics.step(
         dt,
-        { red: localInput, blue: blueInput },
+        inputs,
         this.match.isWeaponAllowed(),
         this.match.isDriveAllowed(),
       );
@@ -443,34 +539,40 @@ class SimulatorApp {
       hudState = this.match.update(dt, this.physics);
       this.arenaSignal.setState(hudState.signalLight);
 
-      const redSnap = this.physics.getSnapshot('red');
-      const blueSnap = this.physics.getSnapshot('blue');
-      if (redSnap) this.applySnapshotToVisual(this.visuals.red, redSnap, hudState.red.weaponActive, hudState.red.failsafe);
-      if (blueSnap) this.applySnapshotToVisual(this.visuals.blue, blueSnap, hudState.blue.weaponActive, hudState.blue.failsafe);
+      const transforms: Partial<Record<SlotId, TransformSnapshot>> = {};
+      let maxRatio = 0;
+      for (const slot of hudState.activeSlots) {
+        const snap = this.physics.getSnapshot(slot);
+        const tel = hudState.robots[slot];
+        if (snap) {
+          transforms[slot] = snap;
+          if (tel) {
+            this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
+            if (tel.weaponMaxRpm > 0) {
+              maxRatio = Math.max(maxRatio, tel.weaponRpm / tel.weaponMaxRpm);
+            }
+          }
+        }
+      }
 
-      const maxRatio = Math.max(
-        hudState.red.weaponMaxRpm > 0 ? hudState.red.weaponRpm / hudState.red.weaponMaxRpm : 0,
-        hudState.blue.weaponMaxRpm > 0 ? hudState.blue.weaponRpm / hudState.blue.weaponMaxRpm : 0,
-      );
       this.fx.updateSpinnerHum(maxRatio);
-
       this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
 
-      if (this.mode === 'pvp' && this.mp.getRole() === 'host' && redSnap && blueSnap) {
+      if (this.mode === 'pvp' && this.mp.isHost()) {
         this.netSendTimer += dt;
         if (this.netSendTimer >= 1 / 30) {
           this.netSendTimer = 0;
           this.mp.sendHostState({
             type: 'state',
             seq: ++this.netSeq,
-            red: redSnap,
-            blue: blueSnap,
+            transforms,
             hud: hudState,
             sparks: impacts.map((i) => ({ x: i.position.x, y: i.position.y, z: i.position.z, count: 20 })),
           });
         }
       }
 
+      const redSnap = transforms.red;
       if (redSnap) {
         const q = new THREE.Quaternion(...redSnap.q);
         const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);

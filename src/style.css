@@ -52,6 +52,12 @@ body,
   align-items: start;
 }
 
+.hud-teams {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .team-card {
   background: rgba(11, 15, 23, 0.84);
   border: 1px solid var(--border);
@@ -60,13 +66,14 @@ body,
   backdrop-filter: blur(8px);
 }
 
-.team-card.red {
-  border-left: 4px solid var(--red);
-}
+.team-card.red { border-left: 4px solid var(--red); }
+.team-card.blue { border-right: 4px solid var(--blue); }
+.team-card.green { border-left: 4px solid var(--green); }
+.team-card.yellow { border-right: 4px solid var(--amber); }
+.team-card.eliminated { opacity: 0.45; }
 
-.team-card.blue {
-  border-right: 4px solid var(--blue);
-}
+.bar-fill.green { background: linear-gradient(90deg, #16a34a, #4ade80); }
+.bar-fill.yellow { background: linear-gradient(90deg, #ca8a04, #facc15); }
 
 .team-header {
   display: flex;
