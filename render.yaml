@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: kstu-battlebots-private
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TEAM_USER
+        value: kstu
+      - key: TEAM_PASSWORD
+        generateValue: true

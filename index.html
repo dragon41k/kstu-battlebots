@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>КГТУ Арена v2 — Симулятор боевых роботов (54,4 кг)</title>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <!-- IN-MATCH HUD -->
+    <div id="hud" class="hud hidden">
+      <div class="hud-top">
+        <div class="team-card red">
+          <div class="team-header">
+            <span class="team-name" id="hud-red-name">КРАСНЫЙ</span>
+            <span class="team-hp" id="hud-red-hp">100%</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill red" id="hud-red-hp-bar"></div></div>
+          <div class="telemetry-row">
+            <span id="hud-red-energy">0.0 / 10.0 кДж</span>
+            <span id="hud-red-rpm">0 об/мин</span>
+            <span id="hud-red-speed">0.0 м/с</span>
+          </div>
+          <div class="bar-track energy"><div class="bar-fill amber" id="hud-red-energy-bar"></div></div>
+        </div>
+
+        <div class="center-clock">
+          <div class="signal-pill" id="hud-signal-pill">
+            <span class="lamp red" id="lamp-red"></span>
+            <span class="lamp yellow" id="lamp-yellow"></span>
+            <span class="lamp green" id="lamp-green"></span>
+            <span id="hud-signal-text">СТОП</span>
+          </div>
+          <div class="match-timer" id="hud-timer">03:00</div>
+          <div class="mode-badge" id="hud-mode-label">РЕГЛАМЕНТ КГТУ v2 · ≤54,4 кг · ≤10 кДж</div>
+        </div>
+
+        <div class="team-card blue" id="hud-blue-card">
+          <div class="team-header">
+            <span class="team-name" id="hud-blue-name">СИНИЙ</span>
+            <span class="team-hp" id="hud-blue-hp">100%</span>
+          </div>
+          <div class="bar-track"><div class="bar-fill blue" id="hud-blue-hp-bar"></div></div>
+          <div class="telemetry-row">
+            <span id="hud-blue-energy">0.0 / 10.0 кДж</span>
+            <span id="hud-blue-rpm">0 об/мин</span>
+            <span id="hud-blue-speed">0.0 м/с</span>
+          </div>
+          <div class="bar-track energy"><div class="bar-fill cyan" id="hud-blue-energy-bar"></div></div>
+        </div>
+      </div>
+
+      <div id="hud-banner" class="hud-banner hidden">3</div>
+
+      <div class="hud-bottom">
+        <div class="cam-bar" id="cam-bar">
+          <button data-cam="booth1" class="active">1: Кабина 1</button>
+          <button data-cam="booth2">2: Кабина 2</button>
+          <button data-cam="overhead">3: Сверху</button>
+          <button data-cam="corner">4: Угол</button>
+          <button data-cam="chase">5: За роботом</button>
+          <button data-cam="free">6: Свободная</button>
+        </div>
+
+        <div class="status-pills">
+          <span class="pill" id="pill-rc">Пульт: не подключён</span>
+          <button class="pill btn-pill" id="btn-invert">Инверсия [I]: ВЫКЛ</button>
+          <button class="pill btn-pill" id="btn-failsafe">Failsafe [F]: НОРМА</button>
+          <button class="pill btn-pill" id="btn-cal-hud">Калибровка RC</button>
+          <button class="pill btn-pill" id="btn-reset-training">Сброс полигона [R]</button>
+          <button class="pill btn-pill" id="btn-mute">Звук: ВКЛ</button>
+          <button class="pill btn-pill" id="btn-fullscreen-hud">Полный экран</button>
+          <button class="pill btn-pill danger" id="btn-tapout">Сдача [Q]</button>
+          <button class="pill btn-pill" id="btn-menu-return">В ангар</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MAIN HANGAR / MENU OVERLAY -->
+    <div id="menu-overlay" class="overlay">
+      <div class="panel hangar-panel">
+        <header class="panel-header">
+          <div>
+            <h1>КГТУ Арена v2 · Тренажёр пилота</h1>
+            <p class="subtitle">Тяжёлый класс до 54,4 кг · Оружие ≤ 10 кДж · Арена 8 × 8 × 4 м</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-fullscreen-menu" class="btn secondary">Полный экран</button>
+            <button id="btn-open-cal" class="btn secondary">Настройка RC-пульта</button>
+          </div>
+        </header>
+
+        <div class="hangar-grid">
+          <section class="card">
+            <h2>1. Режим симуляции</h2>
+            <div class="mode-tabs" id="mode-tabs">
+              <button data-mode="training" class="active">Тренировка / Полигон</button>
+              <button data-mode="ai">Бой с ИИ (3:00)</button>
+              <button data-mode="pvp">Онлайн PvP 1 на 1</button>
+            </div>
+
+            <div id="ai-options" class="sub-box hidden">
+              <label>Соперник (Синий угол):
+                <select id="ai-opponent-select"></select>
+              </label>
+            </div>
+
+            <div id="pvp-options" class="sub-box hidden">
+              <label>Адрес WebSocket-сервера:
+                <input id="pvp-server-url" type="text" value="ws://localhost:8787" />
+              </label>
+              <div class="pvp-row">
+                <button id="btn-create-room" class="btn primary">Создать комнату</button>
+                <div class="join-group">
+                  <input id="pvp-room-code" type="text" maxlength="4" placeholder="КОД" />
+                  <button id="btn-join-room" class="btn secondary">Войти</button>
+                </div>
+              </div>
+              <div id="pvp-status" class="pvp-status">Выберите «Создать комнату» или введите код друга.</div>
+            </div>
+
+            <div class="controls-hint">
+              <strong>Управление по умолчанию:</strong><br />
+              • <b>RC-пульт по USB</b> или <b>геймпад</b> (настройка каналов/Expo в «Настройка RC-пульта»)<br />
+              • <b>Клавиатура:</b> <code>W A S D</code> / стрелки — ход, <code>Пробел</code> / <code>E</code> — оружие, <code>I</code> — инверсия при перевороте, <code>F</code> — тест failsafe (≤ 1 с), <code>1–6</code> — камеры
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>2. Выбор робота (Красный угол)</h2>
+            <div class="robot-list" id="robot-list"></div>
+
+            <div class="custom-upload-box">
+              <h3>Загрузить свою 3D-модель (скоро добавите вашего робота)</h3>
+              <p>Форматы <b>.GLB / .GLTF / .STL</b>. Если узлы названы <code>wheel_*</code> и <code>weapon</code>, они будут вращаться автоматически.</p>
+              <div class="upload-actions">
+                <label class="btn secondary file-btn">
+                  Выбрать файл модели
+                  <input id="custom-model-input" type="file" accept=".glb,.gltf,.stl" hidden />
+                </label>
+                <label class="btn secondary file-btn">
+                  Загрузить JSON ТТХ
+                  <input id="custom-json-input" type="file" accept=".json" hidden />
+                </label>
+                <button id="btn-export-json" class="btn secondary">Скачать шаблон JSON</button>
+              </div>
+              <div id="custom-model-status" class="muted">Используется встроенная Sculta-модель</div>
+            </div>
+          </section>
+        </div>
+
+        <footer class="panel-footer">
+          <div class="compliance-note" id="compliance-note">
+            Паспорт робота: масса 53.8 / 54.4 кг · энергия оружия 9.4 / 10.0 кДж · допуск КГТУ OK
+          </div>
+          <button id="btn-start-match" class="btn launch">ВЫЕХАТЬ НА АРЕНУ</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- RC CALIBRATION MODAL -->
+    <div id="cal-modal" class="overlay hidden">
+      <div class="panel cal-panel">
+        <header class="panel-header">
+          <div>
+            <h2>Калибровка RC-пульта и геймпада</h2>
+            <p class="subtitle" id="cal-pad-name">Подключите Radiomaster / FlySky / FrSky по USB в режиме джойстика</p>
+          </div>
+          <button id="btn-close-cal" class="btn secondary">Закрыть</button>
+        </header>
+
+        <div class="cal-grid">
+          <div>
+            <h3>Живые каналы (Axes &amp; Buttons)</h3>
+            <div id="cal-axes-list" class="axes-list"></div>
+          </div>
+
+          <div class="cal-settings">
+            <h3>Микшер и кривые</h3>
+            <label>Режим управления:
+              <select id="cal-mixer">
+                <option value="arcade">Arcade (1 стик газ/руль)</option>
+                <option value="tank">Tank (левый/правый борт)</option>
+              </select>
+            </label>
+            <label>Ось газа / левого борта: <input id="cal-axis-throttle" type="number" min="0" max="15" /></label>
+            <label>Ось руля / правого борта: <input id="cal-axis-steer" type="number" min="0" max="15" /></label>
+            <label>Ось/канал оружия: <input id="cal-axis-weapon" type="number" min="0" max="15" /></label>
+            <label>Expo (<span id="cal-expo-val">0.25</span>): <input id="cal-expo" type="range" min="0" max="0.85" step="0.05" /></label>
+            <label>Dual-Rate (<span id="cal-dr-val">1.00</span>): <input id="cal-dr" type="range" min="0.3" max="1.0" step="0.05" /></label>
+            <label>Мёртвая зона (<span id="cal-dz-val">0.06</span>): <input id="cal-dz" type="range" min="0.01" max="0.25" step="0.01" /></label>
+
+            <div class="checkbox-row">
+              <label><input id="cal-rev-t" type="checkbox" /> Реверс газа</label>
+              <label><input id="cal-rev-s" type="checkbox" /> Реверс руля</label>
+              <label><input id="cal-rev-w" type="checkbox" /> Реверс оружия</label>
+              <label><input id="cal-auto-inv" type="checkbox" /> Авто-инверсия при перевороте</label>
+            </div>
+
+            <div class="cal-actions">
+              <button id="btn-cal-reset" class="btn secondary">Сброс по умолчанию</button>
+              <button id="btn-cal-save" class="btn primary">Сохранить</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- END-OF-MATCH RESULT MODAL -->
+    <div id="result-modal" class="overlay hidden">
+      <div class="panel result-panel">
+        <h2 id="result-title">ПОБЕДА КРАСНОГО УГЛА</h2>
+        <p id="result-reason" class="subtitle"></p>
+        <div id="result-judges" class="judges-table hidden"></div>
+        <div class="result-actions">
+          <button id="btn-rematch" class="btn launch">Реванш</button>
+          <button id="btn-result-hangar" class="btn secondary">Вернуться в ангар</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

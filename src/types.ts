@@ -1,0 +1,157 @@
+export type WeaponType = 'vert_spinner' | 'horiz_spinner' | 'flipper' | 'wedge';
+
+export type GameMode = 'training' | 'ai' | 'pvp';
+
+export type CameraMode = 'booth1' | 'booth2' | 'overhead' | 'corner' | 'chase' | 'free';
+
+export type MixerMode = 'arcade' | 'tank';
+
+export type SignalLightState = 'red' | 'yellow' | 'green';
+
+export type MatchPhase =
+  | 'menu'
+  | 'countdown'
+  | 'fighting'
+  | 'paused'
+  | 'finished';
+
+export interface RobotDimensions {
+  width: number;  // X axis (m) <= 1.5
+  length: number; // Z axis (m) <= 1.5
+  height: number; // Y axis (m) <= 1.2
+}
+
+export interface RobotSpec {
+  id: string;
+  name: string;
+  subtitle: string;
+  weaponType: WeaponType;
+  modelUrl: string;
+  massKg: number;            // <= 54.4 kg per KSTU Rule 4.2
+  dimensions: RobotDimensions;
+  maxSpeedMps: number;       // m/s on steel floor
+  driveForceN: number;       // forward/reverse force
+  turnTorqueNm: number;      // yaw torque
+  weaponInertiaKgM2: number; // I for E = 0.5 * I * omega^2
+  weaponMaxRpm: number;      // capped so E <= 10,000 J (Rule 4.7)
+  weaponSpinUpSec: number;   // time to full RPM
+  weaponCoastDownSec: number;// <= 60 s (Rule 4.8)
+  flipperImpulseNs: number;  // for flipper / lifter
+  maxHp: number;
+  accentHex: string;
+}
+
+export interface ControlInput {
+  throttle: number;  // -1..+1 forward/back (or left track in tank mode)
+  steer: number;     // -1..+1 right/left (or right track in tank mode)
+  weapon: number;    // 0..1 spinner throttle or >=0.5 flipper trigger
+  invertDrive: boolean;
+  failsafe: boolean;
+}
+
+export interface ChannelMapping {
+  throttleAxis: number;
+  steerAxis: number;
+  weaponAxis: number;
+  invertSwitchButton: number;
+  failsafeButton: number;
+  reverseThrottle: boolean;
+  reverseSteer: boolean;
+  reverseWeapon: boolean;
+}
+
+export interface CalibrationConfig {
+  mixer: MixerMode;
+  expo: number;       // 0..0.85
+  dualRate: number;   // 0.3..1.0
+  deadzone: number;   // 0.01..0.25
+  autoInvertOnFlip: boolean;
+  mapping: ChannelMapping;
+}
+
+export interface RobotTelemetry {
+  id: 'red' | 'blue';
+  name: string;
+  hp: number;
+  maxHp: number;
+  speedMps: number;
+  weaponRpm: number;
+  weaponMaxRpm: number;
+  weaponEnergyJ: number; // 0..10000 J
+  weaponActive: boolean;
+  inverted: boolean;
+  failsafe: boolean;
+  immobilizedSec: number;
+  pinningSec: number;
+  damageDealt: number;
+  controlSec: number;
+  aggressionHits: number;
+}
+
+export interface JudgeBreakdown {
+  judgeIndex: number;
+  redDamage: number;     // out of 4
+  blueDamage: number;
+  redControl: number;    // out of 3
+  blueControl: number;
+  redAggression: number; // out of 2
+  blueAggression: number;
+}
+
+export interface MatchResult {
+  winner: 'red' | 'blue' | 'draw';
+  reason: string;
+  judges?: JudgeBreakdown[];
+  redTotal?: number;
+  blueTotal?: number;
+}
+
+export interface MatchHudState {
+  phase: MatchPhase;
+  mode: GameMode;
+  signalLight: SignalLightState;
+  countdownValue: number; // 3, 2, 1, 0
+  remainingSec: number;   // 180 -> 0
+  koTarget: 'red' | 'blue' | null;
+  koCountdownSec: number; // 10 -> 0
+  pinHolder: 'red' | 'blue' | null;
+  pinSec: number;         // 0 -> 10
+  pinWarnings: { red: number; blue: number };
+  red: RobotTelemetry;
+  blue: RobotTelemetry;
+  result: MatchResult | null;
+}
+
+export interface TransformSnapshot {
+  p: [number, number, number];
+  q: [number, number, number, number];
+  lv: [number, number, number];
+  av: [number, number, number];
+  wAngle: number;
+  wLift: number;
+  wheelAngle: number;
+}
+
+export interface NetStatePacket {
+  type: 'state';
+  seq: number;
+  red: TransformSnapshot;
+  blue: TransformSnapshot;
+  hud: MatchHudState;
+  sparks?: Array<{ x: number; y: number; z: number; count: number }>;
+}
+
+export type NetMessage =
+  | { type: 'create_room'; robotId: string }
+  | { type: 'room_created'; code: string; role: 'host' }
+  | { type: 'join_room'; code: string; robotId: string }
+  | { type: 'room_joined'; code: string; role: 'guest'; hostRobotId: string }
+  | { type: 'peer_joined'; guestRobotId: string }
+  | { type: 'select_robot'; robotId: string }
+  | { type: 'peer_robot'; robotId: string }
+  | { type: 'start_match'; hostRobotId: string; guestRobotId: string }
+  | { type: 'input'; input: ControlInput }
+  | NetStatePacket
+  | { type: 'rematch' }
+  | { type: 'peer_left' }
+  | { type: 'error'; message: string };
