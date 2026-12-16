@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { BotAI } from './ai/BotAI';
-import { buildKstuArena } from './arena/KstuArena';
+import { ArenaBuildResult, buildKstuArena, getArenaConfig } from './arena/KstuArena';
 import { CameraRig } from './camera/CameraRig';
 import { EffectsManager } from './fx/EffectsManager';
 import { InputManager } from './input/InputManager';
@@ -17,6 +17,7 @@ import { getRobotSpecById, ROBOT_CATALOG } from './robot/RobotCatalog';
 import { MatchManager } from './rules/MatchManager';
 import {
   ALL_SLOTS,
+  ArenaId,
   CameraMode,
   ControlInput,
   GameMode,
@@ -36,13 +37,6 @@ interface VisualRobot {
   spec: RobotSpec;
 }
 
-const CORNER_SPAWNS: Record<SlotId, { pos: [number, number, number]; yaw: number }> = {
-  red: { pos: [-2.85, 0.14, -2.85], yaw: Math.PI * 0.25 },
-  blue: { pos: [2.85, 0.14, 2.85], yaw: -Math.PI * 0.75 },
-  green: { pos: [-2.85, 0.14, 2.85], yaw: Math.PI * 0.75 },
-  yellow: { pos: [2.85, 0.14, -2.85], yaw: -Math.PI * 0.25 },
-};
-
 class SimulatorApp {
   private scene = new THREE.Scene();
   private renderer: THREE.WebGLRenderer;
@@ -55,7 +49,8 @@ class SimulatorApp {
   private ui!: UIManager;
   private mp!: MultiplayerClient;
 
-  private arenaSignal!: { setState: (s: 'red' | 'yellow' | 'green') => void };
+  private arenaId: ArenaId = 'expanded_obstacles';
+  private arenaBuild!: ArenaBuildResult;
   private mode: GameMode = 'training';
   private aiCount: 2 | 3 | 4 = 2;
   private playerSpec: RobotSpec = structuredClone(ROBOT_CATALOG[0]);
@@ -72,11 +67,8 @@ class SimulatorApp {
 
   async boot(): Promise<void> {
     this.setupRendererAndLights();
-    const arena = buildKstuArena();
-    this.scene.add(arena.group);
-    this.arenaSignal = arena.signalColumn;
-
-    await this.physics.init();
+    await this.physics.init(getArenaConfig(this.arenaId));
+    this.applyArena(this.arenaId);
 
     this.match.onTone = (freq, dur) => this.fx.playTone(freq, dur);
 
@@ -92,8 +84,11 @@ class SimulatorApp {
         const code = this.mp.getRoomCode() ?? '----';
         this.renderRoomRoster(code, players, this.mp.isHost());
       },
-      onStartMatch: (roster) => {
+      onStartMatch: (roster, arenaId) => {
         this.mode = 'pvp';
+        if (arenaId !== this.arenaId) {
+          this.applyArena(arenaId);
+        }
         void this.startMatchWithRoster(roster);
       },
       onRemoteInput: (slot, inp) => {
@@ -151,6 +146,10 @@ class SimulatorApp {
         const next = !this.fx.isMuted();
         this.fx.setMuted(next);
         return next;
+      },
+      onSelectArena: (nextArena) => {
+        this.applyArena(nextArena);
+        void this.spawnSceneRobots([{ slot: 'red', robotId: this.playerSpec.id }], false);
       },
       onSelectMode: (mode) => {
         this.mode = mode;
@@ -233,6 +232,31 @@ class SimulatorApp {
     document.addEventListener('fullscreenchange', onViewportResize);
   }
 
+  private applyArena(nextArena: ArenaId): void {
+    this.arenaId = nextArena;
+    if (this.arenaBuild) {
+      this.scene.remove(this.arenaBuild.group);
+    }
+    this.arenaBuild = buildKstuArena(nextArena);
+    this.scene.add(this.arenaBuild.group);
+    this.physics.rebuildArena(this.arenaBuild.config);
+    this.cameraRig.setArenaConfig(this.arenaBuild.config);
+  }
+
+  private getCornerSpawn(slot: SlotId): { pos: [number, number, number]; yaw: number } {
+    const c = this.arenaBuild.config.cornerOffset;
+    switch (slot) {
+      case 'red':
+        return { pos: [-c, 0.14, -c], yaw: Math.PI * 0.25 };
+      case 'blue':
+        return { pos: [c, 0.14, c], yaw: -Math.PI * 0.75 };
+      case 'green':
+        return { pos: [-c, 0.14, c], yaw: Math.PI * 0.75 };
+      case 'yellow':
+        return { pos: [c, 0.14, -c], yaw: -Math.PI * 0.25 };
+    }
+  }
+
   private renderRoomRoster(code: string, players: RosterEntry[], isHost: boolean): void {
     const mySlot = this.mp.getSlot();
     const list = players
@@ -254,25 +278,25 @@ class SimulatorApp {
 
   private setupRendererAndLights(): void {
     this.scene.background = new THREE.Color(0x0b0f16);
-    this.scene.fog = new THREE.Fog(0x0b0f16, 16, 36);
+    this.scene.fog = new THREE.Fog(0x0b0f16, 20, 46);
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85);
     this.scene.add(hemi);
 
     const overheadKey = new THREE.DirectionalLight(0xffffff, 1.8);
-    overheadKey.position.set(2.5, 9.5, 2.5);
+    overheadKey.position.set(3.5, 11.5, 3.5);
     overheadKey.castShadow = true;
     overheadKey.shadow.mapSize.set(2048, 2048);
     overheadKey.shadow.camera.near = 1;
-    overheadKey.shadow.camera.far = 20;
-    overheadKey.shadow.camera.left = -5;
-    overheadKey.shadow.camera.right = 5;
-    overheadKey.shadow.camera.top = 5;
-    overheadKey.shadow.camera.bottom = -5;
+    overheadKey.shadow.camera.far = 26;
+    overheadKey.shadow.camera.left = -7;
+    overheadKey.shadow.camera.right = 7;
+    overheadKey.shadow.camera.top = 7;
+    overheadKey.shadow.camera.bottom = -7;
     this.scene.add(overheadKey);
 
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
-    rimLight.position.set(-4, 6, -5);
+    rimLight.position.set(-5, 7, -6);
     this.scene.add(rimLight);
   }
 
@@ -314,14 +338,13 @@ class SimulatorApp {
       return;
     }
 
-    // PvP
     if (this.mp.isHost()) {
       const players = this.mp.getPlayers();
       if (players.length < 2) {
         this.ui.setPvpStatus('Нужно минимум 2 игрока (или запустите «Бой с ИИ»).');
         return;
       }
-      this.mp.sendStartMatch(players);
+      this.mp.sendStartMatch(players, this.arenaId);
       await this.startMatchWithRoster(players);
     } else if (this.mp.isConnected()) {
       this.ui.setPvpStatus('Вы подключены как гость — дождитесь старта от хоста.');
@@ -361,7 +384,7 @@ class SimulatorApp {
   private returnToMenu(): void {
     this.match.stopToMenu();
     this.fx.updateSpinnerHum(0);
-    this.arenaSignal.setState('red');
+    this.arenaBuild.signalColumn.setState('red');
     this.ui.showMenu();
   }
 
@@ -391,7 +414,7 @@ class SimulatorApp {
 
       const wrapper = new THREE.Group();
       wrapper.add(model.root);
-      const spawn = CORNER_SPAWNS[entry.slot];
+      const spawn = this.getCornerSpawn(entry.slot);
       wrapper.position.set(spawn.pos[0], 0, spawn.pos[2]);
       wrapper.rotation.y = spawn.yaw;
       this.scene.add(wrapper);
@@ -408,13 +431,21 @@ class SimulatorApp {
     if (withTrainingProps) {
       try {
         const coneTemplate = await loadPropGlb('/models/training_cone.glb');
-        const coneCoords: Array<[number, number]> = [
-          [-1.2, -1.0],
-          [0.0, 0.0],
-          [1.2, 1.0],
-          [-1.5, 1.5],
-          [1.5, -1.5],
-        ];
+        const coneCoords: Array<[number, number]> = this.arenaBuild.config.hasObstacles
+          ? [
+              [-3.6, -1.2],
+              [-1.4, -3.5],
+              [1.4, 3.5],
+              [3.6, 1.2],
+              [-3.6, 1.2],
+            ]
+          : [
+              [-1.2, -1.0],
+              [0.0, 0.0],
+              [1.2, 1.0],
+              [-1.5, 1.5],
+              [1.5, -1.5],
+            ];
         for (const [cx, cz] of coneCoords) {
           const clone = coneTemplate.clone();
           this.scene.add(clone);
@@ -423,7 +454,8 @@ class SimulatorApp {
 
         const dummyMesh = await loadPropGlb('/models/target_dummy.glb');
         this.scene.add(dummyMesh);
-        this.physics.spawnProp('dummy', dummyMesh, new THREE.Vector3(1.8, 0.2, 1.8));
+        const dummyCoord = this.arenaBuild.config.hasObstacles ? [3.5, 3.5] : [1.8, 1.8];
+        this.physics.spawnProp('dummy', dummyMesh, new THREE.Vector3(dummyCoord[0], 0.2, dummyCoord[1]));
       } catch {
         // fallback if prop loading fails
       }
@@ -449,6 +481,8 @@ class SimulatorApp {
         vis.model.weaponNode.rotation.x = snap.wAngle;
       } else if (vis.spec.weaponType === 'horiz_spinner') {
         vis.model.weaponNode.rotation.y = snap.wAngle;
+      } else if (vis.spec.weaponType === 'hammer') {
+        vis.model.weaponNode.rotation.x = snap.wLift;
       } else {
         vis.model.weaponNode.rotation.x = -snap.wLift;
       }
@@ -471,9 +505,16 @@ class SimulatorApp {
     const dt = Math.min(0.05, (now - this.lastTime) / 1000);
     this.lastTime = now;
 
+    this.arenaBuild.update(dt);
+
     if (this.match.getPhase() === 'menu') {
       const t = now * 0.00025;
-      this.cameraRig.camera.position.set(Math.cos(t) * 6.5, 4.1, Math.sin(t) * 6.5);
+      const orbitDist = this.arenaBuild.config.halfSize + 3.2;
+      this.cameraRig.camera.position.set(
+        Math.cos(t) * orbitDist,
+        this.arenaBuild.config.height + 1.2,
+        Math.sin(t) * orbitDist,
+      );
       this.cameraRig.camera.lookAt(0, 0.3, 0);
       this.renderer.render(this.scene, this.cameraRig.camera);
       return;
@@ -503,7 +544,7 @@ class SimulatorApp {
             this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
           }
         }
-        this.arenaSignal.setState(hudState.signalLight);
+        this.arenaBuild.signalColumn.setState(hudState.signalLight);
         this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
 
         let maxRatio = 0;
@@ -522,7 +563,7 @@ class SimulatorApp {
           this.cameraRig.update(new THREE.Vector3(...localSnap.p), fwd, dt);
         }
       } else {
-        const spawn = CORNER_SPAWNS[localSlot];
+        const spawn = this.getCornerSpawn(localSlot);
         const fwd = new THREE.Vector3(Math.sin(spawn.yaw), 0, Math.cos(spawn.yaw));
         this.cameraRig.update(new THREE.Vector3(spawn.pos[0], spawn.pos[1], spawn.pos[2]), fwd, dt);
       }
@@ -535,7 +576,7 @@ class SimulatorApp {
           if (r.id === 'red') continue;
           const ai = this.aiControllers[r.id];
           if (ai) {
-            inputs[r.id] = ai.computeInput(r, allRobots, 0, dt);
+            inputs[r.id] = ai.computeInput(r, allRobots, 0, dt, this.arenaBuild.config.pillars);
           }
         }
       } else if (this.mode === 'pvp') {
@@ -559,7 +600,7 @@ class SimulatorApp {
       }
 
       hudState = this.match.update(dt, this.physics);
-      this.arenaSignal.setState(hudState.signalLight);
+      this.arenaBuild.signalColumn.setState(hudState.signalLight);
 
       const transforms: Partial<Record<SlotId, TransformSnapshot>> = {};
       let maxRatio = 0;

@@ -11,7 +11,7 @@ const DIST_DIR = path.resolve(__dirname, '../dist');
 const PORT = Number(process.env.PORT || 8787);
 const TEAM_USER = process.env.TEAM_USER || 'kstu';
 const TEAM_PASSWORD = process.env.TEAM_PASSWORD || '';
-const PROTOCOL_VERSION = 2;
+const PROTOCOL_VERSION = 3;
 
 const ALL_SLOTS = ['red', 'blue', 'green', 'yellow'];
 

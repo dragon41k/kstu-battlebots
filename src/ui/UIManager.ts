@@ -6,6 +6,7 @@ import {
   ROBOT_CATALOG,
 } from '../robot/RobotCatalog';
 import {
+  ArenaId,
   CameraMode,
   GameMode,
   MatchHudState,
@@ -26,6 +27,7 @@ export interface UIHandlers {
   onToggleFailsafe: () => void;
   onResetTraining: () => void;
   onToggleMute: () => boolean;
+  onSelectArena: (arenaId: ArenaId) => void;
   onSelectMode: (mode: GameMode) => void;
   onSelectAiCount: (count: 2 | 3 | 4) => void;
   onSelectPlayerRobot: (robotId: string) => void;
@@ -73,6 +75,12 @@ export class UIManager {
   }
 
   private bindEvents(): void {
+    // Arena select
+    const arenaSelect = document.getElementById('arena-select') as HTMLSelectElement;
+    arenaSelect.addEventListener('change', () => {
+      this.handlers.onSelectArena(arenaSelect.value as ArenaId);
+    });
+
     // Mode tabs
     document.querySelectorAll<HTMLButtonElement>('#mode-tabs button').forEach((btn) => {
       btn.addEventListener('click', () => {

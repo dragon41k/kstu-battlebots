@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ArenaPillarSpec } from '../arena/KstuArena';
 import { PhysicsRobot } from '../physics/PhysicsWorld';
 import { ControlInput } from '../types';
 
@@ -10,6 +11,7 @@ export class BotAI {
     opponents: PhysicsRobot[],
     pinSec: number,
     dt: number,
+    pillars: ArenaPillarSpec[] = [],
   ): ControlInput {
     const alive = opponents.filter((o) => o.id !== self.id && o.hp > 0);
     if (alive.length === 0 || self.hp <= 0) {
@@ -19,7 +21,6 @@ export class BotAI {
     const pSelf = self.body.translation();
     const posSelf = new THREE.Vector3(pSelf.x, 0, pSelf.z);
 
-    // Pick closest active opponent
     let target = alive[0];
     let bestDist = Infinity;
     for (const cand of alive) {
@@ -31,7 +32,6 @@ export class BotAI {
       }
     }
 
-    // Obey KSTU Rule 7.2: release opponent before hitting 10s pin limit
     if (pinSec > 6.8 && this.backOffTimer <= 0) {
       this.backOffTimer = 1.6;
     }
@@ -47,10 +47,21 @@ export class BotAI {
 
     const toTarget = posTarget.clone().sub(posSelf);
     const dist = toTarget.length();
-    const dirToTarget = dist > 0.01 ? toTarget.clone().normalize() : forward.clone();
+    const desiredDir = dist > 0.01 ? toTarget.clone().normalize() : forward.clone();
 
-    const crossY = forward.x * dirToTarget.z - forward.z * dirToTarget.x;
-    const dot = THREE.MathUtils.clamp(forward.dot(dirToTarget), -1, 1);
+    // Gentle pillar avoidance so AI navigates smoothly around 12x12m obstacles
+    for (const pil of pillars) {
+      const away = new THREE.Vector3(posSelf.x - pil.x, 0, posSelf.z - pil.z);
+      const d = away.length();
+      if (d < pil.radius + 0.9 && d > 0.01) {
+        away.normalize();
+        desiredDir.addScaledVector(away, 1.35);
+      }
+    }
+    desiredDir.normalize();
+
+    const crossY = forward.x * desiredDir.z - forward.z * desiredDir.x;
+    const dot = THREE.MathUtils.clamp(forward.dot(desiredDir), -1, 1);
     const angleErr = Math.atan2(crossY, dot);
 
     if (this.backOffTimer > 0) {
@@ -67,7 +78,7 @@ export class BotAI {
     let weapon = 0;
     if (self.spec.weaponType === 'vert_spinner' || self.spec.weaponType === 'horiz_spinner') {
       weapon = 1.0;
-    } else if (dist < 1.05 && Math.abs(angleErr) < 0.45) {
+    } else if (dist < 1.15 && Math.abs(angleErr) < 0.45) {
       weapon = 1.0;
     }
 

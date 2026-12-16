@@ -1,4 +1,5 @@
 import {
+  ArenaId,
   ControlInput,
   NetMessage,
   NetStatePacket,
@@ -12,7 +13,7 @@ export interface MultiplayerCallbacks {
   onRoomCreated: (code: string, slot: SlotId, players: RosterEntry[]) => void;
   onRoomJoined: (code: string, slot: SlotId, players: RosterEntry[]) => void;
   onRoomPlayers: (players: RosterEntry[]) => void;
-  onStartMatch: (roster: RosterEntry[]) => void;
+  onStartMatch: (roster: RosterEntry[], arenaId: ArenaId) => void;
   onRemoteInput: (slot: SlotId, input: ControlInput) => void;
   onRemoteTapOut?: (slot: SlotId) => void;
   onRemoteState: (packet: NetStatePacket) => void;
@@ -102,7 +103,7 @@ export class MultiplayerClient {
         this.callbacks.onRoomPlayers(msg.players);
         break;
       case 'start_match':
-        this.callbacks.onStartMatch(msg.roster);
+        this.callbacks.onStartMatch(msg.roster, msg.arenaId ?? 'expanded_obstacles');
         break;
       case 'input':
         if (msg.slot) {
@@ -153,8 +154,8 @@ export class MultiplayerClient {
     this.send({ type: 'select_robot', robotId });
   }
 
-  sendStartMatch(roster: RosterEntry[]): void {
-    this.send({ type: 'start_match', roster });
+  sendStartMatch(roster: RosterEntry[], arenaId: ArenaId): void {
+    this.send({ type: 'start_match', roster, arenaId });
   }
 
   sendGuestInput(input: ControlInput): void {

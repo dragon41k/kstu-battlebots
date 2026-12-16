@@ -59,7 +59,7 @@
         <header class="panel-header">
           <div>
             <h1>КГТУ Арена v2 · Тренажёр пилота</h1>
-            <p class="subtitle">Тяжёлый класс до 54,4 кг · Оружие ≤ 10 кДж · Арена 8 × 8 × 4 м</p>
+            <p class="subtitle">Тяжёлый класс до 54,4 кг · Оружие ≤ 10 кДж · Арена 8×8 / 12×12 м</p>
           </div>
           <div class="header-actions">
             <button id="btn-fullscreen-menu" class="btn secondary">Полный экран</button>
@@ -70,6 +70,15 @@
         <div class="hangar-grid">
           <section class="card">
             <h2>1. Режим симуляции</h2>
+            <div class="sub-box">
+              <label>Арена:
+                <select id="arena-select">
+                  <option value="expanded_obstacles">Расширенная арена 12 × 12 м (рампа, колонны, пилы)</option>
+                  <option value="kstu_official">Официальная арена КГТУ 8 × 8 м (чистый пол)</option>
+                </select>
+              </label>
+            </div>
+
             <div class="mode-tabs" id="mode-tabs">
               <button data-mode="training" class="active">Тренировка / Полигон</button>
               <button data-mode="ai">Бой с ИИ (до 4)</button>

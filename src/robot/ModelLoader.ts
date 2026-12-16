@@ -102,10 +102,14 @@ function collectAnimatedParts(
     const target = weaponTarget as THREE.Object3D;
     const box = new THREE.Box3().setFromObject(target);
     const centerWorld = box.getCenter(new THREE.Vector3());
-    const pivotWorld =
-      spec.weaponType === 'flipper' || spec.weaponType === 'wedge'
-        ? new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.min.z + 0.04)
-        : centerWorld;
+    let pivotWorld: THREE.Vector3;
+    if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge') {
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.min.z + 0.04);
+    } else if (spec.weaponType === 'hammer') {
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, centerWorld.z);
+    } else {
+      pivotWorld = centerWorld;
+    }
     weaponNode = wrapNodeInPivot(target, sceneRoot, 'weapon_pivot', pivotWorld);
   }
 

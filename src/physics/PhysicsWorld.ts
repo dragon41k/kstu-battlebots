@@ -1,13 +1,13 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { ARENA_HALF_SIZE, ARENA_HEIGHT } from '../arena/KstuArena';
+import { ArenaConfig, getArenaConfig } from '../arena/KstuArena';
 import { computeWeaponEnergyJ } from '../robot/RobotCatalog';
 import { ControlInput, RobotSpec, SlotId, TransformSnapshot } from '../types';
 
 export interface ImpactEvent {
   position: THREE.Vector3;
   energyJ: number;
-  attacker: SlotId | 'wall';
+  attacker: SlotId | 'wall' | 'hazard';
   defender: SlotId | 'prop' | 'wall';
 }
 
@@ -28,6 +28,7 @@ export interface PhysicsRobot {
   damageDealt: number;
   aggressionHits: number;
   lastHitAtSec: number;
+  lastHazardAtSec: number;
 }
 
 export interface PhysicsProp {
@@ -41,44 +42,119 @@ export interface PhysicsProp {
 export class PhysicsWorld {
   private world!: RAPIER.World;
   private eventQueue!: RAPIER.EventQueue;
+  private arenaConfig: ArenaConfig = getArenaConfig('expanded_obstacles');
+  private arenaBodies: Array<{ body: RAPIER.RigidBody; colliderHandle: number }> = [];
   private robots = new Map<SlotId, PhysicsRobot>();
-  private colliderToEntity = new Map<number, { kind: 'robot'; id: SlotId } | { kind: 'prop'; index: number } | { kind: 'wall' }>();
+  private colliderToEntity = new Map<
+    number,
+    { kind: 'robot'; id: SlotId } | { kind: 'prop'; index: number } | { kind: 'wall' }
+  >();
   private props: PhysicsProp[] = [];
   private elapsedSec = 0;
 
-  async init(): Promise<void> {
+  async init(initialConfig: ArenaConfig = getArenaConfig('expanded_obstacles')): Promise<void> {
     await RAPIER.init();
     this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
     this.eventQueue = new RAPIER.EventQueue(true);
-    this.buildArenaColliders();
+    this.rebuildArena(initialConfig);
   }
 
-  private buildArenaColliders(): void {
-    const addStaticBox = (cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, isWall: boolean) => {
+  rebuildArena(config: ArenaConfig): void {
+    this.arenaConfig = config;
+    for (const item of this.arenaBodies) {
+      this.colliderToEntity.delete(item.colliderHandle);
+      this.world.removeRigidBody(item.body);
+    }
+    this.arenaBodies = [];
+
+    const HS = config.halfSize;
+    const H = config.height;
+
+    const addStatic = (
+      cx: number,
+      cy: number,
+      cz: number,
+      colDesc: RAPIER.ColliderDesc,
+      isWall: boolean,
+    ) => {
       const rb = this.world.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(cx, cy, cz));
-      const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
-        .setFriction(isWall ? 0.25 : 0.72)
-        .setRestitution(isWall ? 0.35 : 0.08);
       if (isWall) {
         colDesc.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
       }
       const col = this.world.createCollider(colDesc, rb);
+      this.arenaBodies.push({ body: rb, colliderHandle: col.handle });
       if (isWall) {
         this.colliderToEntity.set(col.handle, { kind: 'wall' });
       }
     };
 
     // Steel floor (top at Y = 0)
-    addStaticBox(0, -0.25, 0, ARENA_HALF_SIZE + 0.5, 0.25, ARENA_HALF_SIZE + 0.5, false);
+    addStatic(
+      0,
+      -0.25,
+      0,
+      RAPIER.ColliderDesc.cuboid(HS + 0.5, 0.25, HS + 0.5).setFriction(0.72).setRestitution(0.08),
+      false,
+    );
     // Ceiling
-    addStaticBox(0, ARENA_HEIGHT + 0.2, 0, ARENA_HALF_SIZE + 0.5, 0.2, ARENA_HALF_SIZE + 0.5, false);
+    addStatic(
+      0,
+      H + 0.2,
+      0,
+      RAPIER.ColliderDesc.cuboid(HS + 0.5, 0.2, HS + 0.5).setFriction(0.3).setRestitution(0.2),
+      false,
+    );
 
-    // 4 Polycarbonate + Kickplate walls
-    const wallH = ARENA_HEIGHT / 2;
-    addStaticBox(0, wallH, -ARENA_HALF_SIZE - 0.15, ARENA_HALF_SIZE + 0.3, wallH, 0.15, true);
-    addStaticBox(0, wallH, ARENA_HALF_SIZE + 0.15, ARENA_HALF_SIZE + 0.3, wallH, 0.15, true);
-    addStaticBox(-ARENA_HALF_SIZE - 0.15, wallH, 0, 0.15, wallH, ARENA_HALF_SIZE + 0.3, true);
-    addStaticBox(ARENA_HALF_SIZE + 0.15, wallH, 0, 0.15, wallH, ARENA_HALF_SIZE + 0.3, true);
+    // 4 Perimeter walls
+    const wallH = H / 2;
+    addStatic(0, wallH, -HS - 0.15, RAPIER.ColliderDesc.cuboid(HS + 0.3, wallH, 0.15).setFriction(0.25).setRestitution(0.35), true);
+    addStatic(0, wallH, HS + 0.15, RAPIER.ColliderDesc.cuboid(HS + 0.3, wallH, 0.15).setFriction(0.25).setRestitution(0.35), true);
+    addStatic(-HS - 0.15, wallH, 0, RAPIER.ColliderDesc.cuboid(0.15, wallH, HS + 0.3).setFriction(0.25).setRestitution(0.35), true);
+    addStatic(HS + 0.15, wallH, 0, RAPIER.ColliderDesc.cuboid(0.15, wallH, HS + 0.3).setFriction(0.25).setRestitution(0.35), true);
+
+    if (config.hasObstacles) {
+      // Center traversable frustum ramp
+      if (config.ramp) {
+        const { halfBottom, halfTop, height } = config.ramp;
+        const pts = new Float32Array([
+          -halfBottom, 0, -halfBottom,
+           halfBottom, 0, -halfBottom,
+           halfBottom, 0,  halfBottom,
+          -halfBottom, 0,  halfBottom,
+          -halfTop, height, -halfTop,
+           halfTop, height, -halfTop,
+           halfTop, height,  halfTop,
+          -halfTop, height,  halfTop,
+        ]);
+        const hull = RAPIER.ColliderDesc.convexHull(pts);
+        if (hull) {
+          hull.setFriction(0.65).setRestitution(0.1);
+          addStatic(0, 0, 0, hull, false);
+        }
+      }
+
+      // 4 Bumper Pillars (high restitution bounce!)
+      for (const p of config.pillars) {
+        addStatic(
+          p.x,
+          p.height / 2,
+          p.z,
+          RAPIER.ColliderDesc.cylinder(p.height / 2, p.radius).setFriction(0.25).setRestitution(0.65),
+          true,
+        );
+      }
+
+      // 2 Side Wall Deflectors
+      for (const d of config.deflectors) {
+        addStatic(
+          d.x,
+          d.h / 2,
+          d.z,
+          RAPIER.ColliderDesc.cuboid(d.w / 2, d.h / 2, d.d / 2).setFriction(0.3).setRestitution(0.4),
+          true,
+        );
+      }
+    }
   }
 
   clearRobots(): void {
@@ -147,6 +223,7 @@ export class PhysicsWorld {
       damageDealt: 0,
       aggressionHits: 0,
       lastHitAtSec: -10,
+      lastHazardAtSec: -10,
     };
     this.robots.set(id, robot);
     return robot;
@@ -242,6 +319,35 @@ export class PhysicsWorld {
       }
     });
 
+    // Check floor killsaw hazards
+    if (this.arenaConfig.hasObstacles && this.arenaConfig.floorSaws.length > 0) {
+      for (const r of this.robots.values()) {
+        if (r.hp <= 0 || this.elapsedSec - r.lastHazardAtSec < 0.85) continue;
+        const p = r.body.translation();
+        if (p.y > 0.35) continue;
+        for (const saw of this.arenaConfig.floorSaws) {
+          const dx = p.x - saw.x;
+          const dz = p.z - saw.z;
+          const dist = Math.hypot(dx, dz);
+          if (dist < saw.radius + 0.14) {
+            r.lastHazardAtSec = this.elapsedSec;
+            const nx = dist > 0.01 ? dx / dist : 1;
+            const nz = dist > 0.01 ? dz / dist : 0;
+            r.body.applyImpulse({ x: nx * 95, y: 120, z: nz * 95 }, true);
+            r.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 35, y: 45, z: (Math.random() - 0.5) * 35 }, true);
+            r.hp = Math.max(0, r.hp - 3);
+            impacts.push({
+              position: new THREE.Vector3(p.x, 0.12, p.z),
+              energyJ: 2200,
+              attacker: 'hazard',
+              defender: r.id,
+            });
+            break;
+          }
+        }
+      }
+    }
+
     // Sync prop meshes
     for (const p of this.props) {
       const t = p.body.translation();
@@ -265,7 +371,6 @@ export class PhysicsWorld {
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
     robot.inverted = up.y < 0;
 
-    // Failsafe handling per KSTU Rule 3.1 / 5.4 (cut within <= 1.0 s, no auto-restart)
     const activeFailsafe = !input || input.failsafe;
     robot.failsafe = activeFailsafe;
 
@@ -276,7 +381,8 @@ export class PhysicsWorld {
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
 
-    const grounded = pos.y < robot.spec.dimensions.height * 0.85 && Math.abs(up.y) > 0.35;
+    // Allow grounded driving even on the 0.19m center pyramid ramp
+    const grounded = pos.y < robot.spec.dimensions.height * 0.95 + 0.25 && Math.abs(up.y) > 0.35;
 
     if (grounded && driveAllowed && !activeFailsafe && input && robot.hp > 0) {
       const invSign = input.invertDrive ? -1 : 1;
@@ -287,7 +393,6 @@ export class PhysicsWorld {
       const fwdSpeed = velVec.dot(forward);
       const latSpeed = velVec.dot(right);
 
-      // Drive force along forward axis with speed cap
       const desiredSpeed = throttle * robot.spec.maxSpeedMps;
       const speedErr = desiredSpeed - fwdSpeed;
       const maxAccelForce = robot.spec.driveForceN;
@@ -295,22 +400,18 @@ export class PhysicsWorld {
       const driveImpulse = forward.clone().multiplyScalar(driveForceMag * dt);
       robot.body.applyImpulse({ x: driveImpulse.x, y: 0, z: driveImpulse.z }, true);
 
-      // Tire lateral grip on 10mm steel floor (allows slight realistic drift at high speed)
       const lateralGripForce = -latSpeed * robot.spec.massKg * 8.5;
       const latImpulse = right.clone().multiplyScalar(lateralGripForce * dt);
       robot.body.applyImpulse({ x: latImpulse.x, y: 0, z: latImpulse.z }, true);
 
-      // Yaw steering torque (scales cleanly whether upright or inverted)
       const desiredYawRate = -steer * 5.2;
       const yawErr = desiredYawRate - av.y;
       const yawTorque = THREE.MathUtils.clamp(yawErr * 32, -robot.spec.turnTorqueNm, robot.spec.turnTorqueNm);
       robot.body.applyTorqueImpulse({ x: 0, y: yawTorque * dt, z: 0 }, true);
 
-      // Wheel rotation visual update
       robot.wheelAngleRad += (fwdSpeed / 0.075) * dt;
     }
 
-    // Weapon state update
     if (robot.flipperCooldownSec > 0) {
       robot.flipperCooldownSec = Math.max(0, robot.flipperCooldownSec - dt);
     }
@@ -330,14 +431,21 @@ export class PhysicsWorld {
       const omega = (robot.weaponRpm * Math.PI * 2) / 60;
       robot.weaponAngleRad = (robot.weaponAngleRad + omega * dt) % (Math.PI * 2);
 
-      // Gyroscopic precession feel on vertical spinner when turning sharply
       if (robot.spec.weaponType === 'vert_spinner' && robot.weaponRpm > 800 && Math.abs(av.y) > 0.4) {
         const gyroRoll = av.y * (robot.weaponRpm / robot.spec.weaponMaxRpm) * 18 * dt;
         const rollTorque = forward.clone().multiplyScalar(gyroRoll);
         robot.body.applyTorqueImpulse({ x: rollTorque.x, y: 0, z: rollTorque.z }, true);
       }
+    } else if (robot.spec.weaponType === 'hammer') {
+      const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
+      if (triggered && robot.flipperCooldownSec <= 0) {
+        robot.weaponLiftRad = 1.65;
+        robot.flipperCooldownSec = 0.95;
+        this.tryHammerStrike(robot);
+      } else {
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 4.2);
+      }
     } else {
-      // Flipper / lifter actuation
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (triggered && robot.flipperCooldownSec <= 0) {
         robot.weaponLiftRad = 0.85;
@@ -349,6 +457,38 @@ export class PhysicsWorld {
     }
   }
 
+  private tryHammerStrike(attacker: PhysicsRobot): void {
+    const pA = attacker.body.translation();
+    const qA = attacker.body.rotation();
+    const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
+    const fwdA = new THREE.Vector3(0, 0, 1).applyQuaternion(quatA);
+    const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
+
+    for (const target of this.robots.values()) {
+      if (target.id === attacker.id) continue;
+      const pB = target.body.translation();
+      const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
+      const delta = posB.clone().sub(posA);
+      if (delta.length() < 1.2 && delta.normalize().dot(fwdA) > 0.3) {
+        const imp = attacker.spec.flipperImpulseNs;
+        target.body.applyImpulse({ x: fwdA.x * imp * 0.4, y: imp * 0.45, z: fwdA.z * imp * 0.4 }, true);
+        target.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 45, y: 0, z: (Math.random() - 0.5) * 45 }, true);
+        const dmg = 11;
+        target.hp = Math.max(0, target.hp - dmg);
+        attacker.damageDealt += dmg;
+        attacker.aggressionHits += 1;
+      }
+    }
+
+    for (const prop of this.props) {
+      const pP = prop.body.translation();
+      const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
+      if (delta.length() < 1.2 && delta.normalize().dot(fwdA) > 0.3) {
+        prop.body.applyImpulse({ x: fwdA.x * 160, y: 120, z: fwdA.z * 160 }, true);
+      }
+    }
+  }
+
   private tryFlipperStrike(attacker: PhysicsRobot): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
@@ -356,7 +496,6 @@ export class PhysicsWorld {
     const fwdA = new THREE.Vector3(0, 0, 1).applyQuaternion(quatA);
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
-    // Check all other robots in the arena
     for (const target of this.robots.values()) {
       if (target.id === attacker.id) continue;
       const pB = target.body.translation();
@@ -381,7 +520,6 @@ export class PhysicsWorld {
       }
     }
 
-    // Also allow flipping training dummy in front
     for (const prop of this.props) {
       const pP = prop.body.translation();
       const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
@@ -415,8 +553,8 @@ export class PhysicsWorld {
     const fwdA = new THREE.Vector3(0, 0, 1).applyQuaternion(qA);
     const fwdB = new THREE.Vector3(0, 0, 1).applyQuaternion(qB);
 
-    const aFrontHit = fwdA.dot(dirAtoB) > 0.32;
-    const bFrontHit = fwdB.dot(dirAtoB.clone().negate()) > 0.32;
+    const aFrontHit = a.spec.fullBody360 || fwdA.dot(dirAtoB) > 0.32;
+    const bFrontHit = b.spec.fullBody360 || fwdB.dot(dirAtoB.clone().negate()) > 0.32;
 
     const eA = aFrontHit ? computeWeaponEnergyJ(a.spec.weaponInertiaKgM2, a.weaponRpm) : 0;
     const eB = bFrontHit ? computeWeaponEnergyJ(b.spec.weaponInertiaKgM2, b.weaponRpm) : 0;
@@ -441,7 +579,6 @@ export class PhysicsWorld {
       );
       attacker.body.applyImpulse({ x: -dir.x * pushAway * 0.35, y: 20 * ratio, z: -dir.z * pushAway * 0.35 }, true);
 
-      // Weapon loses ~35% RPM on a heavy bite
       attacker.weaponRpm *= 0.65;
 
       const dmg = Math.round(4 + ratio * 18);
@@ -462,7 +599,6 @@ export class PhysicsWorld {
     } else if (eB > 250) {
       applySpinnerStrike(b, a, eB, dirAtoB.clone().negate());
     } else {
-      // Kinetic ram impact
       const relSpeed = new THREE.Vector3(vA.x - vB.x, 0, vA.z - vB.z).length();
       if (relSpeed > 1.8) {
         a.lastHitAtSec = this.elapsedSec;

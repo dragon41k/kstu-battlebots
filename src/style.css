@@ -383,6 +383,9 @@ code {
   grid-template-columns: repeat(2, 1fr);
   gap: 8px;
   margin-bottom: 12px;
+  max-height: 295px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 
 .robot-item {
