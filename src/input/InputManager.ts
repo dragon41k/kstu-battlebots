@@ -35,6 +35,9 @@ export class InputManager {
   private prevInvertBtn = false;
   private prevFailsafeBtn = false;
   private weaponLatch = false;
+  private touchThrottle = 0;
+  private touchSteer = 0;
+  private touchWeaponHold = false;
   private hadGamepad = false;
   private disconnectFailsafe = false;
 
@@ -94,6 +97,28 @@ export class InputManager {
   clearDisconnectFailsafe(): void {
     this.disconnectFailsafe = false;
     this.manualFailsafe = false;
+    this.touchThrottle = 0;
+    this.touchSteer = 0;
+    this.touchWeaponHold = false;
+    this.weaponLatch = false;
+  }
+
+  setTouchDrive(throttle: number, steer: number): void {
+    this.touchThrottle = Math.max(-1, Math.min(1, throttle));
+    this.touchSteer = Math.max(-1, Math.min(1, steer));
+  }
+
+  setTouchWeaponHold(active: boolean): void {
+    this.touchWeaponHold = active;
+  }
+
+  toggleWeaponLatch(): boolean {
+    this.weaponLatch = !this.weaponLatch;
+    return this.weaponLatch;
+  }
+
+  isWeaponLatched(): boolean {
+    return this.weaponLatch;
   }
 
   toggleInvert(): boolean {
@@ -212,9 +237,24 @@ export class InputManager {
       this.prevFailsafeBtn = fsBtn;
     }
 
-    const throttle = Math.abs(gpThrottle) > 0.02 ? gpThrottle : kbThrottle * this.config.dualRate;
-    const steer = Math.abs(gpSteer) > 0.02 ? gpSteer : kbSteer * this.config.dualRate;
-    const weapon = Math.max(gpWeapon, kbWeapon);
+    const touchActive = Math.abs(this.touchThrottle) > 0.02 || Math.abs(this.touchSteer) > 0.02;
+    const tThrottle = this.shapeAxis(this.touchThrottle);
+    const tSteer = this.shapeAxis(this.touchSteer);
+
+    const throttle =
+      Math.abs(gpThrottle) > 0.02
+        ? gpThrottle
+        : touchActive
+          ? tThrottle
+          : kbThrottle * this.config.dualRate;
+    const steer =
+      Math.abs(gpSteer) > 0.02
+        ? gpSteer
+        : touchActive
+          ? tSteer
+          : kbSteer * this.config.dualRate;
+    const touchWeapon = this.touchWeaponHold ? 1 : 0;
+    const weapon = Math.max(gpWeapon, kbWeapon, touchWeapon);
 
     const effectiveInvert = this.config.autoInvertOnFlip ? (robotIsInverted !== this.manualInvert) : this.manualInvert;
 

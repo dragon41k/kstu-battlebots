@@ -225,11 +225,15 @@ class SimulatorApp {
     this.fx = new EffectsManager(this.scene);
 
     const onViewportResize = () => {
-      this.cameraRig.resize(window.innerWidth, window.innerHeight);
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      const w = window.visualViewport?.width ?? window.innerWidth;
+      const h = window.visualViewport?.height ?? window.innerHeight;
+      this.cameraRig.resize(w, h);
+      this.renderer.setSize(w, h);
     };
     window.addEventListener('resize', onViewportResize);
+    window.visualViewport?.addEventListener('resize', onViewportResize);
     document.addEventListener('fullscreenchange', onViewportResize);
+    document.addEventListener('webkitfullscreenchange', onViewportResize);
   }
 
   private applyArena(nextArena: ArenaId): void {

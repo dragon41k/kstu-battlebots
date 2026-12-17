@@ -16,6 +16,7 @@ import {
   SLOT_LABELS,
   SlotId,
 } from '../types';
+import { TouchControls } from './TouchControls';
 
 export interface UIHandlers {
   onStartMatch: () => void;
@@ -41,21 +42,26 @@ export interface UIHandlers {
 export class UIManager {
   private input: InputManager;
   private handlers: UIHandlers;
+  private touchControls: TouchControls;
 
   private hudEl = document.getElementById('hud')!;
   private menuEl = document.getElementById('menu-overlay')!;
   private calEl = document.getElementById('cal-modal')!;
   private resultEl = document.getElementById('result-modal')!;
   private bannerEl = document.getElementById('hud-banner')!;
+  private toastEl = document.getElementById('toast-msg')!;
+  private toastTimer: number | null = null;
 
   private selectedMode: GameMode = 'training';
   private selectedRobotId = ROBOT_CATALOG[0].id;
+  private currentCameraMode: CameraMode = 'booth1';
   private calPollHandle: number | null = null;
   private renderedSlotsKey = '';
 
   constructor(input: InputManager, handlers: UIHandlers) {
     this.input = input;
     this.handlers = handlers;
+    this.touchControls = new TouchControls(input);
 
     this.renderRobotList(ROBOT_CATALOG[0]);
     this.initDefaultWsUrl();
@@ -141,24 +147,101 @@ export class UIManager {
     });
 
     const toggleFullscreen = async () => {
+      const docEl = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      const fsEl = document.fullscreenElement || doc.webkitFullscreenElement;
+      const orientation = screen.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+        unlock?: () => void;
+      };
+
       try {
-        if (!document.fullscreenElement) {
-          await document.documentElement.requestFullscreen();
+        if (!fsEl) {
+          if (docEl.requestFullscreen) {
+            await docEl.requestFullscreen();
+          } else if (docEl.webkitRequestFullscreen) {
+            await docEl.webkitRequestFullscreen();
+          } else {
+            // iOS iPhone Safari fallback: maximize viewport + hide address bar hint
+            const active = document.body.classList.toggle('mobile-immersive');
+            window.scrollTo(0, 1);
+            window.dispatchEvent(new Event('resize'));
+            updateFullscreenButtons();
+            if (active) {
+              this.showToast('Включён расширенный экран. Для 100% полного экрана на iPhone: Поделиться → На экран «Домой».');
+            }
+            return;
+          }
+          if (this.touchControls.isTouchDevice()) {
+            try {
+              await orientation?.lock?.('landscape');
+            } catch {
+              // ignore if browser blocks orientation lock
+            }
+          }
         } else {
-          await document.exitFullscreen();
+          if (document.exitFullscreen) {
+            await document.exitFullscreen();
+          } else if (doc.webkitExitFullscreen) {
+            await doc.webkitExitFullscreen();
+          }
+          try {
+            orientation?.unlock?.();
+          } catch {
+            // ignore
+          }
         }
       } catch {
-        // ignore fullscreen rejection
+        const active = document.body.classList.toggle('mobile-immersive');
+        window.dispatchEvent(new Event('resize'));
+        updateFullscreenButtons();
+        if (active) {
+          this.showToast('Включён расширенный экран.');
+        }
       }
     };
+
     const updateFullscreenButtons = () => {
-      const label = document.fullscreenElement ? 'Обычный экран' : 'Полный экран';
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      const isFs = Boolean(
+        document.fullscreenElement ||
+          doc.webkitFullscreenElement ||
+          document.body.classList.contains('mobile-immersive'),
+      );
+      const label = isFs ? 'Обычный экран' : 'Полный экран';
       document.getElementById('btn-fullscreen-menu')!.textContent = label;
       document.getElementById('btn-fullscreen-hud')!.textContent = label;
+      document.getElementById('btn-mob-fs')!.textContent = isFs ? '⤢' : '⛶';
+      document.getElementById('btn-mob-fs')!.classList.toggle('active-warn', isFs);
     };
+
     document.getElementById('btn-fullscreen-menu')!.addEventListener('click', () => void toggleFullscreen());
     document.getElementById('btn-fullscreen-hud')!.addEventListener('click', () => void toggleFullscreen());
+    document.getElementById('btn-mob-fs')!.addEventListener('click', () => void toggleFullscreen());
     document.addEventListener('fullscreenchange', updateFullscreenButtons);
+    document.addEventListener('webkitfullscreenchange', updateFullscreenButtons);
+
+    // Mobile quick camera cycle & drawer toggle
+    const camCycle: CameraMode[] = ['booth1', 'booth2', 'overhead', 'corner', 'chase', 'free'];
+    document.getElementById('btn-mob-cam')!.addEventListener('click', () => {
+      const idx = camCycle.indexOf(this.currentCameraMode);
+      const next = camCycle[(idx + 1) % camCycle.length];
+      this.setActiveCameraButton(next);
+      this.handlers.onCameraChange(next);
+      this.showToast(`Камера: ${next === 'booth1' ? 'Кабина 1' : next === 'booth2' ? 'Кабина 2' : next === 'overhead' ? 'Сверху' : next === 'corner' ? 'Угол' : next === 'chase' ? 'За роботом' : 'Свободная'}`, 1400);
+    });
+
+    const hudBottom = document.getElementById('hud-bottom')!;
+    const drawerBtn = document.getElementById('btn-mob-drawer')!;
+    drawerBtn.addEventListener('click', () => {
+      const open = hudBottom.classList.toggle('drawer-open');
+      drawerBtn.classList.toggle('active-warn', open);
+    });
 
     // Calibration modal triggers
     document.getElementById('btn-open-cal')!.addEventListener('click', () => this.openCalibration());
@@ -274,15 +357,27 @@ export class UIManager {
   }
 
   setActiveCameraButton(mode: CameraMode): void {
+    this.currentCameraMode = mode;
     document.querySelectorAll<HTMLButtonElement>('#cam-bar button').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.cam === mode);
     });
+  }
+
+  private showToast(text: string, durationMs = 3800): void {
+    this.toastEl.textContent = text;
+    this.toastEl.classList.remove('hidden');
+    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.classList.add('hidden');
+    }, durationMs);
   }
 
   showMenu(): void {
     this.menuEl.classList.remove('hidden');
     this.hudEl.classList.add('hidden');
     this.resultEl.classList.add('hidden');
+    this.touchControls.setVisible(false);
+    document.getElementById('hud-bottom')?.classList.remove('drawer-open');
   }
 
   showMatchHud(): void {
@@ -290,6 +385,7 @@ export class UIManager {
     this.hudEl.classList.remove('hidden');
     this.resultEl.classList.add('hidden');
     this.renderedSlotsKey = '';
+    this.touchControls.setVisible(true);
 
     const isTraining = this.selectedMode === 'training';
     document.getElementById('btn-reset-training')!.classList.toggle('hidden', !isTraining);
@@ -398,7 +494,10 @@ export class UIManager {
     fsBtn.textContent = localFailsafe ? 'Failsafe [F]: ПОТЕРЯ СВЯЗИ!' : 'Failsafe [F]: НОРМА';
     fsBtn.classList.toggle('danger', localFailsafe);
 
+    this.touchControls.syncState(localInvert);
+
     if (state.phase === 'finished' && state.result) {
+      this.touchControls.setVisible(false);
       this.showResultModal(state);
     }
   }

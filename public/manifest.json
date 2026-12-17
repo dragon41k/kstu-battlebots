@@ -1,0 +1,8 @@
+{
+  "name": "КГТУ Арена v2 — Симулятор боевых роботов",
+  "short_name": "КГТУ Роботы",
+  "start_url": "/",
+  "display": "fullscreen",
+  "background_color": "#0b0e14",
+  "theme_color": "#0b0e14"
+}

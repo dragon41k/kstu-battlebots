@@ -2,7 +2,12 @@
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#0b0e14" />
+    <link rel="manifest" href="/manifest.json" />
     <title>КГТУ Арена v2 — Симулятор боевых роботов (54,4 кг)</title>
   </head>
   <body>
@@ -29,7 +34,27 @@
 
       <div id="hud-banner" class="hud-banner hidden">3</div>
 
-      <div class="hud-bottom">
+      <div class="mobile-top-actions" id="mobile-top-actions">
+        <button class="pill btn-pill" id="btn-mob-cam" title="Сменить камеру">📷</button>
+        <button class="pill btn-pill" id="btn-mob-fs" title="Полный экран">⛶</button>
+        <button class="pill btn-pill" id="btn-mob-drawer" title="Меню и настройки">☰</button>
+      </div>
+
+      <div id="touch-controls" class="touch-controls hidden">
+        <div class="stick-base" id="touch-stick-base">
+          <div class="stick-crosshair"></div>
+          <div class="stick-knob" id="touch-stick-knob"></div>
+        </div>
+        <div class="touch-actions">
+          <div class="touch-sub-row">
+            <button class="touch-mini-btn" id="btn-touch-invert" type="button">ИНВ</button>
+            <button class="touch-mini-btn" id="btn-touch-latch" type="button">АВТО</button>
+          </div>
+          <button class="touch-weapon-btn" id="btn-touch-weapon" type="button">ОРУЖИЕ</button>
+        </div>
+      </div>
+
+      <div class="hud-bottom" id="hud-bottom">
         <div class="cam-bar" id="cam-bar">
           <button data-cam="booth1" class="active">1: Кабина 1</button>
           <button data-cam="booth2">2: Кабина 2</button>
@@ -115,6 +140,7 @@
             <div class="controls-hint">
               <strong>Управление по умолчанию:</strong><br />
               • <b>RC-пульт по USB</b> или <b>геймпад</b> (настройка каналов/Expo в «Настройка RC-пульта»)<br />
+              • <b>Телефон / планшет:</b> виртуальный стик слева и кнопка «ОРУЖИЕ» справа (удобнее в горизонтальном экране)<br />
               • <b>Клавиатура:</b> <code>W A S D</code> / стрелки — ход, <code>Пробел</code> / <code>E</code> — оружие, <code>I</code> — инверсия при перевороте, <code>F</code> — тест failsafe (≤ 1 с), <code>1–6</code> — камеры
             </div>
           </section>
@@ -211,6 +237,8 @@
         </div>
       </div>
     </div>
+
+    <div id="toast-msg" class="toast hidden"></div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>
