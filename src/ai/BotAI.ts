@@ -76,9 +76,16 @@ export class BotAI {
     }
 
     let weapon = 0;
-    if (self.spec.weaponType === 'vert_spinner' || self.spec.weaponType === 'horiz_spinner') {
+    if (
+      self.spec.weaponType === 'vert_spinner' ||
+      self.spec.weaponType === 'horiz_spinner'
+    ) {
       weapon = 1.0;
-    } else if (dist < 1.15 && Math.abs(angleErr) < 0.45) {
+    } else if (self.spec.weaponType === 'flamethrower') {
+      if (dist < 1.9 && Math.abs(angleErr) < 0.5) weapon = 1.0;
+    } else if (self.spec.weaponType === 'dash_ram') {
+      if (dist > 1.0 && dist < 3.2 && Math.abs(angleErr) < 0.35) weapon = 1.0;
+    } else if (dist < 1.25 && Math.abs(angleErr) < 0.48) {
       weapon = 1.0;
     }
 

@@ -419,7 +419,8 @@ class SimulatorApp {
       const wrapper = new THREE.Group();
       wrapper.add(model.root);
       const spawn = this.getCornerSpawn(entry.slot);
-      wrapper.position.set(spawn.pos[0], 0, spawn.pos[2]);
+      const spawnY = spec.dimensions.height * 0.48 + 0.03;
+      wrapper.position.set(spawn.pos[0], spawnY, spawn.pos[2]);
       wrapper.rotation.y = spawn.yaw;
       this.scene.add(wrapper);
       this.visuals[entry.slot] = { wrapper, model, spec };
@@ -427,7 +428,7 @@ class SimulatorApp {
       this.physics.spawnRobot(
         entry.slot,
         spec,
-        new THREE.Vector3(spawn.pos[0], spawn.pos[1], spawn.pos[2]),
+        new THREE.Vector3(spawn.pos[0], spawnY, spawn.pos[2]),
         spawn.yaw,
       );
     }
@@ -473,7 +474,7 @@ class SimulatorApp {
     failsafe: boolean,
   ): void {
     if (!vis) return;
-    vis.wrapper.position.set(snap.p[0], snap.p[1] - vis.spec.dimensions.height * 0.48, snap.p[2]);
+    vis.wrapper.position.set(snap.p[0], snap.p[1], snap.p[2]);
     vis.wrapper.quaternion.set(snap.q[0], snap.q[1], snap.q[2], snap.q[3]);
 
     for (const w of vis.model.wheels) {
@@ -485,9 +486,17 @@ class SimulatorApp {
         vis.model.weaponNode.rotation.x = snap.wAngle;
       } else if (vis.spec.weaponType === 'horiz_spinner') {
         vis.model.weaponNode.rotation.y = snap.wAngle;
-      } else if (vis.spec.weaponType === 'hammer') {
+      } else if (
+        vis.spec.weaponType === 'hammer' ||
+        vis.spec.weaponType === 'hammersaw' ||
+        vis.spec.weaponType === 'crusher'
+      ) {
         vis.model.weaponNode.rotation.x = snap.wLift;
-      } else {
+      } else if (
+        vis.spec.weaponType === 'flipper' ||
+        vis.spec.weaponType === 'wedge' ||
+        vis.spec.weaponType === 'lifter'
+      ) {
         vis.model.weaponNode.rotation.x = -snap.wLift;
       }
     }
@@ -546,6 +555,11 @@ class SimulatorApp {
           const tel = hudState.robots[slot];
           if (snap && tel) {
             this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
+            if (tel.weaponActive && this.visuals[slot]?.spec.weaponType === 'flamethrower') {
+              const q = new THREE.Quaternion(...snap.q);
+              const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+              this.fx.spawnFlameBurst(new THREE.Vector3(...snap.p), fwd);
+            }
           }
         }
         this.arenaBuild.signalColumn.setState(hudState.signalLight);
@@ -615,6 +629,11 @@ class SimulatorApp {
           transforms[slot] = snap;
           if (tel) {
             this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
+            if (tel.weaponActive && this.visuals[slot]?.spec.weaponType === 'flamethrower') {
+              const q = new THREE.Quaternion(...snap.q);
+              const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+              this.fx.spawnFlameBurst(new THREE.Vector3(...snap.p), fwd);
+            }
             if (tel.weaponMaxRpm > 0) {
               maxRatio = Math.max(maxRatio, tel.weaponRpm / tel.weaponMaxRpm);
             }

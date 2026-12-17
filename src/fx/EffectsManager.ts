@@ -87,6 +87,27 @@ export class EffectsManager {
     }
   }
 
+  spawnFlameBurst(origin: THREE.Vector3, forward: THREE.Vector3): void {
+    for (let i = 0; i < 6; i++) {
+      if (this.particles.length >= this.maxParticles) {
+        this.particles.shift();
+      }
+      const spreadX = (Math.random() - 0.5) * 0.9;
+      const spreadZ = (Math.random() - 0.5) * 0.9;
+      const speed = 4.5 + Math.random() * 3.5;
+      this.particles.push({
+        pos: origin.clone().addScaledVector(forward, 0.44).add(new THREE.Vector3(0, 0.11, 0)),
+        vel: new THREE.Vector3(
+          forward.x * speed + spreadX,
+          0.9 + Math.random() * 1.4,
+          forward.z * speed + spreadZ,
+        ),
+        life: 0,
+        maxLife: 0.18 + Math.random() * 0.14,
+      });
+    }
+  }
+
   playImpactSound(energyJ: number): void {
     if (this.muted || !this.audioCtx) return;
     const now = this.audioCtx.currentTime;

@@ -59,7 +59,7 @@ function collectAnimatedParts(
   const hasWheelAncestor = (node: THREE.Object3D): boolean => {
     let p = node.parent;
     while (p && p !== sceneRoot) {
-      if (p.name.toLowerCase().startsWith('wheel_')) return true;
+      if (p.name.toLowerCase().startsWith('wheel')) return true;
       p = p.parent;
     }
     return false;
@@ -67,7 +67,7 @@ function collectAnimatedParts(
 
   sceneRoot.traverse((node) => {
     const name = node.name.toLowerCase();
-    if (name.startsWith('wheel_') && !hasWheelAncestor(node)) {
+    if ((name.startsWith('wheel_') || /^wheel\d/.test(name)) && !hasWheelAncestor(node)) {
       rawWheels.push(node);
     } else if (
       (name === 'weapon' || name.includes('spinner') || name.includes('drum') || name.includes('flipper')) &&
@@ -103,10 +103,13 @@ function collectAnimatedParts(
     const box = new THREE.Box3().setFromObject(target);
     const centerWorld = box.getCenter(new THREE.Vector3());
     let pivotWorld: THREE.Vector3;
-    if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge') {
+    if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge' || spec.weaponType === 'lifter') {
       pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.min.z + 0.04);
-    } else if (spec.weaponType === 'hammer') {
-      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, centerWorld.z);
+    } else if (spec.weaponType === 'hammer' || spec.weaponType === 'hammersaw' || spec.weaponType === 'crusher') {
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, box.min.z + 0.03);
+    } else if (target.position.lengthSq() > 1e-4) {
+      // Models like Bite Force & Minotaur place the Weapon node origin directly at the shaft axle
+      pivotWorld = target.getWorldPosition(new THREE.Vector3());
     } else {
       pivotWorld = centerWorld;
     }
@@ -149,7 +152,7 @@ function normalizeModelToSpec(model: THREE.Object3D, spec: RobotSpec, rotateZupT
 
   const scaledBox = new THREE.Box3().setFromObject(container);
   const center = scaledBox.getCenter(new THREE.Vector3());
-  container.position.set(-center.x, -scaledBox.min.y, -center.z);
+  container.position.set(-center.x, -center.y, -center.z);
 
   wrapper.add(container);
   wrapper.updateMatrixWorld(true);
@@ -222,6 +225,12 @@ export async function loadCustomRobotFile(file: File, spec: RobotSpec): Promise<
 
 export async function loadPropGlb(url: string): Promise<THREE.Group> {
   const gltf = await gltfLoader.loadAsync(url);
-  configureShadows(gltf.scene);
-  return gltf.scene;
+  const wrapper = new THREE.Group();
+  wrapper.add(gltf.scene);
+  wrapper.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(gltf.scene);
+  const center = box.getCenter(new THREE.Vector3());
+  gltf.scene.position.set(-center.x, -center.y, -center.z);
+  configureShadows(wrapper);
+  return wrapper;
 }

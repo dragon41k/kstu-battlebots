@@ -1,4 +1,16 @@
-export type WeaponType = 'vert_spinner' | 'horiz_spinner' | 'flipper' | 'wedge' | 'hammer';
+export type WeaponType =
+  | 'vert_spinner'
+  | 'horiz_spinner'
+  | 'flipper'
+  | 'wedge'
+  | 'hammer'
+  | 'flamethrower'
+  | 'dash_ram'
+  | 'hammersaw'
+  | 'crusher'
+  | 'lifter';
+
+export type WeightClass = 'light' | 'medium' | 'heavy' | 'legend';
 
 export type ArenaId = 'expanded_obstacles' | 'kstu_official';
 
@@ -54,10 +66,13 @@ export interface RobotSpec {
   weaponMaxRpm: number;      // capped so E <= 10,000 J (Rule 4.7)
   weaponSpinUpSec: number;   // time to full RPM
   weaponCoastDownSec: number;// <= 60 s (Rule 4.8)
-  flipperImpulseNs: number;  // for flipper / lifter / hammer
+  flipperImpulseNs: number;  // for flipper / lifter / hammer / dash
   maxHp: number;
   accentHex: string;
   fullBody360?: boolean;     // true for full-body shell spinners
+  weightClass?: WeightClass;
+  weaponCooldownSec?: number;
+  weaponDamage?: number;
 }
 
 export interface ControlInput {

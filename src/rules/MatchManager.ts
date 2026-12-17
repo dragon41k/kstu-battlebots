@@ -350,7 +350,7 @@ export class MatchManager {
       weaponRpm: Math.round(r.weaponRpm),
       weaponMaxRpm: r.spec.weaponMaxRpm,
       weaponEnergyJ: Math.round(energyJ),
-      weaponActive: r.weaponRpm > 200 || r.weaponLiftRad > 0.05,
+      weaponActive: r.weaponRpm > 200 || r.weaponLiftRad > 0.05 || r.flamethrowerActive,
       inverted: r.inverted,
       failsafe: r.failsafe,
       eliminated: this.eliminated[id],

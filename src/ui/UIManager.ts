@@ -346,10 +346,17 @@ export class UIManager {
   updateComplianceNote(spec: RobotSpec): void {
     const cappedRpm = clampWeaponRpmToKstuLimit(spec.weaponInertiaKgM2, spec.weaponMaxRpm);
     const eKJ = (computeWeaponEnergyJ(spec.weaponInertiaKgM2, cappedRpm) / 1000).toFixed(2);
+    const rawEKJ = computeWeaponEnergyJ(spec.weaponInertiaKgM2, spec.weaponMaxRpm) / 1000;
     const massOk = spec.massKg <= KSTU_MAX_MASS_KG;
+    const kstuOk = massOk && rawEKJ <= 10.05;
     const note = document.getElementById('compliance-note')!;
-    note.textContent = `Паспорт робота «${spec.name}»: масса ${spec.massKg.toFixed(1)} / 54.4 кг · энергия ${eKJ} / 10.0 кДж · ${massOk ? 'допуск КГТУ OK' : 'ПРЕВЫШЕНИЕ МАССЫ'}`;
-    note.style.color = massOk ? '#86efac' : '#fca5a5';
+    if (kstuOk) {
+      note.textContent = `Паспорт «${spec.name}»: масса ${spec.massKg.toFixed(1)} / 54.4 кг · энергия ${eKJ} / 10.0 кДж · допуск КГТУ OK`;
+      note.style.color = '#86efac';
+    } else {
+      note.textContent = `Паспорт «${spec.name}»: масса ${spec.massKg.toFixed(1)} кг · энергия ${rawEKJ.toFixed(2)} кДж · Открытый тяжёлый класс`;
+      note.style.color = '#fde68a';
+    }
   }
 
   setPvpStatus(text: string): void {
