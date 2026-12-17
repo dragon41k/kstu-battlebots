@@ -32,6 +32,7 @@ export class InputManager {
   private config: CalibrationConfig;
   private manualInvert = false;
   private manualFailsafe = false;
+  private selfRightPending = false;
   private prevInvertBtn = false;
   private prevFailsafeBtn = false;
   private weaponLatch = false;
@@ -101,6 +102,11 @@ export class InputManager {
     this.touchSteer = 0;
     this.touchWeaponHold = false;
     this.weaponLatch = false;
+    this.selfRightPending = false;
+  }
+
+  triggerSelfRight(): void {
+    this.selfRightPending = true;
   }
 
   setTouchDrive(throttle: number, steer: number): void {
@@ -146,6 +152,7 @@ export class InputManager {
       if (code === 'KeyI') this.toggleInvert();
       if (code === 'KeyF') this.toggleFailsafe();
       if (code === 'KeyE') this.weaponLatch = !this.weaponLatch;
+      if (code === 'KeyV') this.triggerSelfRight();
       if (code === 'KeyR') this.onResetTrainingHotkey?.();
       if (code === 'KeyQ') this.onTapOutHotkey?.();
       if (code.startsWith('Digit')) {
@@ -257,6 +264,8 @@ export class InputManager {
     const weapon = Math.max(gpWeapon, kbWeapon, touchWeapon);
 
     const effectiveInvert = this.config.autoInvertOnFlip ? (robotIsInverted !== this.manualInvert) : this.manualInvert;
+    const selfRight = this.selfRightPending;
+    this.selfRightPending = false;
 
     return {
       throttle,
@@ -264,6 +273,7 @@ export class InputManager {
       weapon,
       invertDrive: effectiveInvert,
       failsafe: this.manualFailsafe || this.disconnectFailsafe,
+      selfRight,
     };
   }
 }

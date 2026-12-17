@@ -104,9 +104,9 @@ function collectAnimatedParts(
     const centerWorld = box.getCenter(new THREE.Vector3());
     let pivotWorld: THREE.Vector3;
     if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge' || spec.weaponType === 'lifter') {
-      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.min.z + 0.04);
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.max.z - 0.04);
     } else if (spec.weaponType === 'hammer' || spec.weaponType === 'hammersaw' || spec.weaponType === 'crusher') {
-      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, box.min.z + 0.03);
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, box.max.z - 0.04);
     } else if (target.position.lengthSq() > 1e-4) {
       // Models like Bite Force & Minotaur place the Weapon node origin directly at the shaft axle
       pivotWorld = target.getWorldPosition(new THREE.Vector3());

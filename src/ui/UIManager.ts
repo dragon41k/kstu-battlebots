@@ -138,6 +138,7 @@ export class UIManager {
     // HUD buttons
     document.getElementById('btn-invert')!.addEventListener('click', () => this.handlers.onToggleInvert());
     document.getElementById('btn-failsafe')!.addEventListener('click', () => this.handlers.onToggleFailsafe());
+    document.getElementById('btn-selfright')?.addEventListener('click', () => this.input.triggerSelfRight());
     document.getElementById('btn-reset-training')!.addEventListener('click', () => this.handlers.onResetTraining());
     document.getElementById('btn-tapout')!.addEventListener('click', () => this.handlers.onTapOut());
     document.getElementById('btn-menu-return')!.addEventListener('click', () => this.handlers.onReturnToMenu());
@@ -454,7 +455,12 @@ export class UIManager {
     (document.getElementById(`hud-${t.id}-energy-bar`) as HTMLElement).style.width = `${Math.min(100, (t.weaponEnergyJ / 10_000) * 100)}%`;
   }
 
-  updateHud(state: MatchHudState, localInvert: boolean, localFailsafe: boolean): void {
+  updateHud(
+    state: MatchHudState,
+    localInvert: boolean,
+    localFailsafe: boolean,
+    localNeedsSelfRight = false,
+  ): void {
     const formatTime = (sec: number) => {
       const s = Math.ceil(sec);
       const mm = Math.floor(s / 60);
@@ -484,6 +490,8 @@ export class UIManager {
       banner = `ОТСЧЁТ НОКАУТА (${SLOT_LABELS[state.koTarget].toUpperCase()}): ${Math.ceil(state.koCountdownSec)}`;
     } else if (state.pinHolder && state.pinSec >= 4.0) {
       banner = `УДЕРЖАНИЕ (${SLOT_LABELS[state.pinHolder].toUpperCase()}): ${state.pinSec.toFixed(1)} / 10.0 с — ОТПУСТИТЬ!`;
+    } else if (localNeedsSelfRight && state.phase === 'fighting') {
+      banner = 'РОБОТ ПЕРЕВЁРНУТ — НАЖМИТЕ [V] ИЛИ ↻';
     }
 
     this.bannerEl.classList.toggle('hidden', banner.length === 0);
@@ -501,7 +509,10 @@ export class UIManager {
     fsBtn.textContent = localFailsafe ? 'Failsafe [F]: ПОТЕРЯ СВЯЗИ!' : 'Failsafe [F]: НОРМА';
     fsBtn.classList.toggle('danger', localFailsafe);
 
-    this.touchControls.syncState(localInvert);
+    const srBtn = document.getElementById('btn-selfright');
+    srBtn?.classList.toggle('active-warn', localNeedsSelfRight);
+
+    this.touchControls.syncState(localInvert, localNeedsSelfRight);
 
     if (state.phase === 'finished' && state.result) {
       this.touchControls.setVisible(false);

@@ -70,6 +70,7 @@ export interface RobotSpec {
   maxHp: number;
   accentHex: string;
   fullBody360?: boolean;     // true for full-body shell spinners
+  invertible?: boolean;      // true if robot can drive inverted (wheels on top too, e.g. Tombstone)
   weightClass?: WeightClass;
   weaponCooldownSec?: number;
   weaponDamage?: number;
@@ -81,6 +82,7 @@ export interface ControlInput {
   weapon: number;    // 0..1 spinner throttle or >=0.5 flipper trigger
   invertDrive: boolean;
   failsafe: boolean;
+  selfRight?: boolean; // one-shot self-righting pulse (SRIMECH)
 }
 
 export interface ChannelMapping {

@@ -58,6 +58,8 @@ class SimulatorApp {
   private customModelFile: File | null = null;
 
   private activeRoster: RosterEntry[] = [{ slot: 'red', robotId: ROBOT_CATALOG[0].id }];
+  private dynamicGroup = new THREE.Group();
+  private spawnGen = 0;
   private visuals: Partial<Record<SlotId, VisualRobot>> = {};
   private remoteInputs: Partial<Record<SlotId, ControlInput>> = {};
   private latestRemoteState: NetStatePacket | null = null;
@@ -223,6 +225,7 @@ class SimulatorApp {
 
     this.cameraRig = new CameraRig(this.renderer.domElement);
     this.fx = new EffectsManager(this.scene);
+    this.scene.add(this.dynamicGroup);
 
     const onViewportResize = () => {
       const w = window.visualViewport?.width ?? window.innerWidth;
@@ -373,6 +376,10 @@ class SimulatorApp {
     }
 
     await this.spawnSceneRobots(roster, this.mode === 'training');
+    if (!this.visuals[this.getLocalSlot()] && roster.length > 0) {
+      // A newer match start superseded this spawn before it finished
+      return;
+    }
     this.match.start(
       this.mode,
       roster.map((r) => r.slot),
@@ -393,19 +400,20 @@ class SimulatorApp {
   }
 
   private clearVisuals(): void {
-    for (const v of Object.values(this.visuals)) {
-      if (v) this.scene.remove(v.wrapper);
-    }
+    this.spawnGen += 1;
+    this.dynamicGroup.clear();
     this.visuals = {};
     this.physics.clearRobots();
-    this.physics.clearProps(this.scene);
+    this.physics.clearProps();
   }
 
   private async spawnSceneRobots(roster: RosterEntry[], withTrainingProps: boolean): Promise<void> {
     this.clearVisuals();
+    const myGen = this.spawnGen;
     const localSlot = this.getLocalSlot();
 
     for (const entry of roster) {
+      if (myGen !== this.spawnGen) return;
       const isLocal = entry.slot === localSlot;
       const spec = isLocal
         ? this.playerSpec
@@ -416,13 +424,15 @@ class SimulatorApp {
           ? await loadCustomRobotFile(this.customModelFile, spec)
           : await loadRobotModelFromUrl(spec.modelUrl, spec);
 
+      if (myGen !== this.spawnGen) return;
+
       const wrapper = new THREE.Group();
       wrapper.add(model.root);
       const spawn = this.getCornerSpawn(entry.slot);
       const spawnY = spec.dimensions.height * 0.48 + 0.03;
       wrapper.position.set(spawn.pos[0], spawnY, spawn.pos[2]);
       wrapper.rotation.y = spawn.yaw;
-      this.scene.add(wrapper);
+      this.dynamicGroup.add(wrapper);
       this.visuals[entry.slot] = { wrapper, model, spec };
 
       this.physics.spawnRobot(
@@ -433,9 +443,12 @@ class SimulatorApp {
       );
     }
 
+    if (myGen !== this.spawnGen) return;
+
     if (withTrainingProps) {
       try {
         const coneTemplate = await loadPropGlb('/models/training_cone.glb');
+        if (myGen !== this.spawnGen) return;
         const coneCoords: Array<[number, number]> = this.arenaBuild.config.hasObstacles
           ? [
               [-3.6, -1.2],
@@ -453,12 +466,13 @@ class SimulatorApp {
             ];
         for (const [cx, cz] of coneCoords) {
           const clone = coneTemplate.clone();
-          this.scene.add(clone);
+          this.dynamicGroup.add(clone);
           this.physics.spawnProp('cone', clone, new THREE.Vector3(cx, 0.18, cz));
         }
 
         const dummyMesh = await loadPropGlb('/models/target_dummy.glb');
-        this.scene.add(dummyMesh);
+        if (myGen !== this.spawnGen) return;
+        this.dynamicGroup.add(dummyMesh);
         const dummyCoord = this.arenaBuild.config.hasObstacles ? [3.5, 3.5] : [1.8, 1.8];
         this.physics.spawnProp('dummy', dummyMesh, new THREE.Vector3(dummyCoord[0], 0.2, dummyCoord[1]));
       } catch {
@@ -491,13 +505,19 @@ class SimulatorApp {
         vis.spec.weaponType === 'hammersaw' ||
         vis.spec.weaponType === 'crusher'
       ) {
-        vis.model.weaponNode.rotation.x = snap.wLift;
+        vis.model.weaponNode.rotation.x = -snap.wLift;
       } else if (
         vis.spec.weaponType === 'flipper' ||
         vis.spec.weaponType === 'wedge' ||
         vis.spec.weaponType === 'lifter'
       ) {
-        vis.model.weaponNode.rotation.x = -snap.wLift;
+        vis.model.weaponNode.rotation.x = snap.wLift;
+      } else if (vis.spec.weaponType === 'dash_ram') {
+        if (vis.model.weaponNode.userData.restZ === undefined) {
+          vis.model.weaponNode.userData.restZ = vis.model.weaponNode.position.z;
+        }
+        vis.model.weaponNode.position.z =
+          (vis.model.weaponNode.userData.restZ as number) - snap.wLift * 0.22;
       }
     }
 
@@ -555,15 +575,27 @@ class SimulatorApp {
           const tel = hudState.robots[slot];
           if (snap && tel) {
             this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
-            if (tel.weaponActive && this.visuals[slot]?.spec.weaponType === 'flamethrower') {
+            const wType = this.visuals[slot]?.spec.weaponType;
+            if (wType === 'flamethrower' && tel.weaponActive) {
               const q = new THREE.Quaternion(...snap.q);
               const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
               this.fx.spawnFlameBurst(new THREE.Vector3(...snap.p), fwd);
+            } else if (wType === 'dash_ram' && snap.wLift > 0.35) {
+              const q = new THREE.Quaternion(...snap.q);
+              const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+              this.fx.spawnDashBurst(new THREE.Vector3(...snap.p), fwd);
             }
           }
         }
         this.arenaBuild.signalColumn.setState(hudState.signalLight);
-        this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
+        const guestSnap = this.latestRemoteState.transforms[localSlot];
+        const guestVis = this.visuals[localSlot];
+        let guestNeedsSelfRight = false;
+        if (guestSnap && guestVis && !guestVis.spec.invertible) {
+          const up = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(...guestSnap.q));
+          guestNeedsSelfRight = up.y < 0.45;
+        }
+        this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe, guestNeedsSelfRight);
 
         let maxRatio = 0;
         for (const slot of hudState.activeSlots ?? []) {
@@ -629,10 +661,15 @@ class SimulatorApp {
           transforms[slot] = snap;
           if (tel) {
             this.applySnapshotToVisual(this.visuals[slot], snap, tel.weaponActive, tel.failsafe);
-            if (tel.weaponActive && this.visuals[slot]?.spec.weaponType === 'flamethrower') {
+            const wType = this.visuals[slot]?.spec.weaponType;
+            if (wType === 'flamethrower' && tel.weaponActive) {
               const q = new THREE.Quaternion(...snap.q);
               const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
               this.fx.spawnFlameBurst(new THREE.Vector3(...snap.p), fwd);
+            } else if (wType === 'dash_ram' && snap.wLift > 0.35) {
+              const q = new THREE.Quaternion(...snap.q);
+              const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+              this.fx.spawnDashBurst(new THREE.Vector3(...snap.p), fwd);
             }
             if (tel.weaponMaxRpm > 0) {
               maxRatio = Math.max(maxRatio, tel.weaponRpm / tel.weaponMaxRpm);
@@ -642,7 +679,14 @@ class SimulatorApp {
       }
 
       this.fx.updateSpinnerHum(maxRatio);
-      this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe);
+      let hostNeedsSelfRight = false;
+      const hostVis = this.visuals[localSlot];
+      const hostSnap = transforms[localSlot];
+      if (hostSnap && hostVis && !hostVis.spec.invertible) {
+        const up = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(...hostSnap.q));
+        hostNeedsSelfRight = up.y < 0.45;
+      }
+      this.ui.updateHud(hudState, localInput.invertDrive, localInput.failsafe, hostNeedsSelfRight);
 
       if (this.mode === 'pvp' && this.mp.isHost()) {
         this.netSendTimer += dt;

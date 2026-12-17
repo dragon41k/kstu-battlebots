@@ -14,6 +14,12 @@ export class EffectsManager {
   private positions: Float32Array;
   readonly points: THREE.Points;
 
+  private flameParticles: SparkParticle[] = [];
+  private maxFlames = 180;
+  private flameGeo: THREE.BufferGeometry;
+  private flamePositions: Float32Array;
+  readonly flamePoints: THREE.Points;
+
   private audioCtx: AudioContext | null = null;
   private spinnerOsc: OscillatorNode | null = null;
   private spinnerGain: GainNode | null = null;
@@ -35,6 +41,21 @@ export class EffectsManager {
     this.points = new THREE.Points(this.geometry, mat);
     this.points.frustumCulled = false;
     scene.add(this.points);
+
+    this.flamePositions = new Float32Array(this.maxFlames * 3);
+    this.flameGeo = new THREE.BufferGeometry();
+    this.flameGeo.setAttribute('position', new THREE.BufferAttribute(this.flamePositions, 3));
+    const flameMat = new THREE.PointsMaterial({
+      color: 0xff5a1f,
+      size: 0.28,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.flamePoints = new THREE.Points(this.flameGeo, flameMat);
+    this.flamePoints.frustumCulled = false;
+    scene.add(this.flamePoints);
   }
 
   private ensureAudio(): void {
@@ -88,22 +109,45 @@ export class EffectsManager {
   }
 
   spawnFlameBurst(origin: THREE.Vector3, forward: THREE.Vector3): void {
-    for (let i = 0; i < 6; i++) {
-      if (this.particles.length >= this.maxParticles) {
-        this.particles.shift();
+    for (let i = 0; i < 10; i++) {
+      if (this.flameParticles.length >= this.maxFlames) {
+        this.flameParticles.shift();
       }
-      const spreadX = (Math.random() - 0.5) * 0.9;
-      const spreadZ = (Math.random() - 0.5) * 0.9;
-      const speed = 4.5 + Math.random() * 3.5;
-      this.particles.push({
-        pos: origin.clone().addScaledVector(forward, 0.44).add(new THREE.Vector3(0, 0.11, 0)),
+      const spreadX = (Math.random() - 0.5) * 0.75;
+      const spreadZ = (Math.random() - 0.5) * 0.75;
+      const speed = 5.2 + Math.random() * 4.2;
+      this.flameParticles.push({
+        pos: origin
+          .clone()
+          .addScaledVector(forward, 0.44)
+          .add(new THREE.Vector3((Math.random() - 0.5) * 0.08, 0.11, (Math.random() - 0.5) * 0.08)),
         vel: new THREE.Vector3(
           forward.x * speed + spreadX,
-          0.9 + Math.random() * 1.4,
+          0.35 + Math.random() * 0.9,
           forward.z * speed + spreadZ,
         ),
         life: 0,
-        maxLife: 0.18 + Math.random() * 0.14,
+        maxLife: 0.22 + Math.random() * 0.16,
+      });
+    }
+  }
+
+  spawnDashBurst(origin: THREE.Vector3, forward: THREE.Vector3): void {
+    for (let i = 0; i < 14; i++) {
+      if (this.particles.length >= this.maxParticles) {
+        this.particles.shift();
+      }
+      const back = forward.clone().negate();
+      const spread = new THREE.Vector3(
+        (Math.random() - 0.5) * 1.8,
+        0.5 + Math.random() * 2.0,
+        (Math.random() - 0.5) * 1.8,
+      );
+      this.particles.push({
+        pos: origin.clone().addScaledVector(back, 0.32).add(new THREE.Vector3(0, 0.09, 0)),
+        vel: back.multiplyScalar(3.5 + Math.random() * 3.5).add(spread),
+        life: 0,
+        maxLife: 0.18 + Math.random() * 0.2,
       });
     }
   }
@@ -180,5 +224,25 @@ export class EffectsManager {
       this.positions[i * 3 + 2] = p.pos.z;
     }
     this.geometry.attributes.position.needsUpdate = true;
+
+    for (let i = this.flameParticles.length - 1; i >= 0; i--) {
+      const p = this.flameParticles[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        this.flameParticles.splice(i, 1);
+        continue;
+      }
+      p.vel.y += 2.8 * dt;
+      p.pos.addScaledVector(p.vel, dt);
+    }
+
+    this.flamePositions.fill(-999);
+    for (let i = 0; i < this.flameParticles.length; i++) {
+      const p = this.flameParticles[i];
+      this.flamePositions[i * 3] = p.pos.x;
+      this.flamePositions[i * 3 + 1] = p.pos.y;
+      this.flamePositions[i * 3 + 2] = p.pos.z;
+    }
+    this.flameGeo.attributes.position.needsUpdate = true;
   }
 }

@@ -7,6 +7,7 @@ export class TouchControls {
   private weaponBtn = document.getElementById('btn-touch-weapon')!;
   private latchBtn = document.getElementById('btn-touch-latch')!;
   private invertBtn = document.getElementById('btn-touch-invert')!;
+  private selfRightBtn = document.getElementById('btn-touch-selfright');
 
   private input: InputManager;
   private stickPointerId: number | null = null;
@@ -38,9 +39,10 @@ export class TouchControls {
     }
   }
 
-  syncState(inverted: boolean): void {
+  syncState(inverted: boolean, needsSelfRight = false): void {
     this.invertBtn.classList.toggle('active', inverted);
     this.latchBtn.classList.toggle('active', this.input.isWeaponLatched());
+    this.selfRightBtn?.classList.toggle('active', needsSelfRight);
   }
 
   private resetStick(): void {
@@ -130,6 +132,10 @@ export class TouchControls {
     this.invertBtn.addEventListener('click', () => {
       const inv = this.input.toggleInvert();
       this.invertBtn.classList.toggle('active', inv);
+    });
+
+    this.selfRightBtn?.addEventListener('click', () => {
+      this.input.triggerSelfRight();
     });
   }
 }

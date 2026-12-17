@@ -5,6 +5,7 @@ import { ControlInput } from '../types';
 
 export class BotAI {
   private backOffTimer = 0;
+  private flippedSec = 0;
 
   computeInput(
     self: PhysicsRobot,
@@ -15,7 +16,21 @@ export class BotAI {
   ): ControlInput {
     const alive = opponents.filter((o) => o.id !== self.id && o.hp > 0);
     if (alive.length === 0 || self.hp <= 0) {
-      return { throttle: 0, steer: 0, weapon: 0, invertDrive: false, failsafe: false };
+      return { throttle: 0, steer: 0, weapon: 0, invertDrive: false, failsafe: false, selfRight: false };
+    }
+
+    const qSelf = self.body.rotation();
+    const quat = new THREE.Quaternion(qSelf.x, qSelf.y, qSelf.z, qSelf.w);
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    let selfRight = false;
+    if (!self.spec.invertible && up.y < 0.45) {
+      this.flippedSec += dt;
+      if (this.flippedSec > 1.5) {
+        selfRight = true;
+        this.flippedSec = 0;
+      }
+    } else {
+      this.flippedSec = Math.max(0, this.flippedSec - dt * 2);
     }
 
     const pSelf = self.body.translation();
@@ -37,10 +52,7 @@ export class BotAI {
     }
 
     const pTarget = target.body.translation();
-    const qSelf = self.body.rotation();
-
     const posTarget = new THREE.Vector3(pTarget.x, 0, pTarget.z);
-    const quat = new THREE.Quaternion(qSelf.x, qSelf.y, qSelf.z, qSelf.w);
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
     forward.y = 0;
     forward.normalize();
@@ -72,6 +84,7 @@ export class BotAI {
         weapon: self.spec.weaponType === 'vert_spinner' || self.spec.weaponType === 'horiz_spinner' ? 1 : 0,
         invertDrive: false,
         failsafe: false,
+        selfRight,
       };
     }
 
@@ -108,6 +121,7 @@ export class BotAI {
       weapon,
       invertDrive: false,
       failsafe: false,
+      selfRight,
     };
   }
 }

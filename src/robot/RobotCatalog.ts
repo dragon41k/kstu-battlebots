@@ -238,6 +238,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
     flipperImpulseNs: 0,
     maxHp: 104,
     accentHex: '#dc2626',
+    invertible: true,
     weightClass: 'legend',
   },
   // === 8 КЛАССОВЫХ РОБОТОВ ИЗ battlebots/RobotCatalog.luau ===

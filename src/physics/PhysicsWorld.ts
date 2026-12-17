@@ -20,6 +20,7 @@ export interface PhysicsRobot {
   weaponAngleRad: number;
   weaponLiftRad: number;
   flipperCooldownSec: number;
+  selfRightCooldownSec: number;
   wheelAngleRad: number;
   hp: number;
   inverted: boolean;
@@ -217,6 +218,7 @@ export class PhysicsWorld {
       weaponAngleRad: 0,
       weaponLiftRad: 0,
       flipperCooldownSec: 0,
+      selfRightCooldownSec: 0,
       wheelAngleRad: 0,
       hp: spec.maxHp,
       inverted: false,
@@ -403,8 +405,39 @@ export class PhysicsWorld {
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
 
+    // Only allow upside-down driving for explicitly invertible robots (e.g. Tombstone)
+    const uprightEnough = up.y > 0.45 || (Boolean(robot.spec.invertible) && up.y < -0.45);
     // Allow grounded driving even on the 0.19m center pyramid ramp
-    const grounded = pos.y < robot.spec.dimensions.height * 0.95 + 0.25 && Math.abs(up.y) > 0.35;
+    const grounded = pos.y < robot.spec.dimensions.height * 0.95 + 0.25 && uprightEnough;
+
+    if (robot.selfRightCooldownSec > 0) {
+      robot.selfRightCooldownSec = Math.max(0, robot.selfRightCooldownSec - dt);
+    }
+
+    const srimechWeapon =
+      weaponAllowed &&
+      Boolean(input && input.weapon > 0.5) &&
+      (robot.spec.weaponType === 'flipper' ||
+        robot.spec.weaponType === 'lifter' ||
+        robot.spec.weaponType === 'hammer' ||
+        robot.spec.weaponType === 'hammersaw');
+    const wantSelfRight = Boolean(input?.selfRight) || srimechWeapon;
+
+    if (driveAllowed && !activeFailsafe && robot.hp > 0 && robot.selfRightCooldownSec <= 0 && up.y < 0.55 && wantSelfRight) {
+      robot.selfRightCooldownSec = 1.1;
+      const worldUp = new THREE.Vector3(0, 1, 0);
+      const axis = up.clone().cross(worldUp);
+      if (axis.lengthSq() < 1e-4) {
+        axis.copy(forward);
+      }
+      axis.normalize();
+      robot.body.setTranslation({ x: pos.x, y: Math.max(pos.y, 0.24), z: pos.z }, true);
+      robot.body.setLinvel({ x: lv.x * 0.4, y: 4.5, z: lv.z * 0.4 }, true);
+      robot.body.setAngvel({ x: axis.x * 10.5, y: 0, z: axis.z * 10.5 }, true);
+      if (robot.spec.weaponType === 'flipper' || robot.spec.weaponType === 'lifter' || robot.spec.weaponType === 'hammer') {
+        robot.weaponLiftRad = 0.9;
+      }
+    }
 
     if (grounded && driveAllowed && !activeFailsafe && input && robot.hp > 0) {
       const invSign = input.invertDrive ? -1 : 1;
@@ -451,7 +484,8 @@ export class PhysicsWorld {
       }
 
       const omega = (robot.weaponRpm * Math.PI * 2) / 60;
-      robot.weaponAngleRad = (robot.weaponAngleRad + omega * dt) % (Math.PI * 2);
+      const visualOmega = Math.min(omega, 23.5);
+      robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
 
       if (robot.spec.weaponType === 'vert_spinner' && robot.weaponRpm > 800 && Math.abs(av.y) > 0.4) {
         const gyroRoll = av.y * (robot.weaponRpm / robot.spec.weaponMaxRpm) * 18 * dt;
@@ -461,9 +495,17 @@ export class PhysicsWorld {
     } else if (robot.spec.weaponType === 'hammer' || robot.spec.weaponType === 'hammersaw') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (robot.spec.weaponType === 'hammersaw') {
-        const targetPower = weaponAllowed && !activeFailsafe && robot.hp > 0 ? 0.85 : 0;
-        robot.weaponRpm = targetPower * robot.spec.weaponMaxRpm;
-        robot.weaponAngleRad = (robot.weaponAngleRad + ((robot.weaponRpm * Math.PI * 2) / 60) * dt) % (Math.PI * 2);
+        const targetRpm = triggered ? robot.spec.weaponMaxRpm : 0;
+        if (targetRpm > robot.weaponRpm) {
+          const spinRate = robot.spec.weaponMaxRpm / Math.max(0.35, robot.spec.weaponSpinUpSec);
+          robot.weaponRpm = Math.min(targetRpm, robot.weaponRpm + spinRate * dt);
+        } else {
+          const coastSec = Math.min(1.8, Math.max(0.5, robot.spec.weaponCoastDownSec));
+          const coastRate = robot.spec.weaponMaxRpm / coastSec;
+          robot.weaponRpm = Math.max(0, robot.weaponRpm - coastRate * dt);
+        }
+        const visualOmega = Math.min((robot.weaponRpm * Math.PI * 2) / 60, 23.5);
+        robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
       }
       if (triggered && robot.flipperCooldownSec <= 0) {
         robot.weaponLiftRad = 1.65;
@@ -490,10 +532,13 @@ export class PhysicsWorld {
     } else if (robot.spec.weaponType === 'dash_ram') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (triggered && robot.flipperCooldownSec <= 0) {
+        robot.weaponLiftRad = 1.0;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.35;
         robot.dashActiveUntilSec = this.elapsedSec + 0.45;
         const imp = robot.spec.flipperImpulseNs || 340;
         robot.body.applyImpulse({ x: forward.x * imp, y: 12, z: forward.z * imp }, true);
+      } else {
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.5);
       }
     } else {
       // flipper, wedge, lifter
@@ -649,8 +694,10 @@ export class PhysicsWorld {
     const aFrontHit = a.spec.fullBody360 || fwdA.dot(dirAtoB) > 0.32;
     const bFrontHit = b.spec.fullBody360 || fwdB.dot(dirAtoB.clone().negate()) > 0.32;
 
-    const eA = aFrontHit ? computeWeaponEnergyJ(a.spec.weaponInertiaKgM2, a.weaponRpm) : 0;
-    const eB = bFrontHit ? computeWeaponEnergyJ(b.spec.weaponInertiaKgM2, b.weaponRpm) : 0;
+    const aIsSpinner = a.spec.weaponType === 'vert_spinner' || a.spec.weaponType === 'horiz_spinner';
+    const bIsSpinner = b.spec.weaponType === 'vert_spinner' || b.spec.weaponType === 'horiz_spinner';
+    const eA = aIsSpinner && aFrontHit ? computeWeaponEnergyJ(a.spec.weaponInertiaKgM2, a.weaponRpm) : 0;
+    const eB = bIsSpinner && bFrontHit ? computeWeaponEnergyJ(b.spec.weaponInertiaKgM2, b.weaponRpm) : 0;
 
     let strongestEvent: ImpactEvent | null = null;
 
@@ -749,7 +796,8 @@ export class PhysicsWorld {
     const pR = r.body.translation();
     const pP = prop.body.translation();
     const dir = new THREE.Vector3(pP.x - pR.x, 0, pP.z - pR.z).normalize();
-    const e = computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm);
+    const isSpinner = r.spec.weaponType === 'vert_spinner' || r.spec.weaponType === 'horiz_spinner';
+    const e = isSpinner ? computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm) : 0;
     if (e > 250) {
       r.lastHitAtSec = this.elapsedSec;
       const ratio = Math.min(1, e / 10_000);
@@ -772,7 +820,8 @@ export class PhysicsWorld {
 
     const lv = r.body.linvel();
     const speed = Math.hypot(lv.x, lv.z);
-    const e = computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm);
+    const isSpinner = r.spec.weaponType === 'vert_spinner' || r.spec.weaponType === 'horiz_spinner';
+    const e = isSpinner ? computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm) : 0;
     if (speed > 2.6 || e > 2000) {
       r.lastHitAtSec = this.elapsedSec;
       const p = r.body.translation();
