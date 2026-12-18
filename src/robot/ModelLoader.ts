@@ -153,15 +153,18 @@ function collectAnimatedParts(
   return { wheels, leftWheels, rightWheels, weaponNode, sawDiscNode, weaponCenterZ, beaconMaterials };
 }
 
-function normalizeModelToSpec(model: THREE.Object3D, spec: RobotSpec, rotateZupToYup: boolean): THREE.Group {
+function normalizeModelToSpec(
+  model: THREE.Object3D,
+  spec: RobotSpec,
+  rotateZupToYup: boolean,
+  isBuiltIn = true,
+): THREE.Group {
   const wrapper = new THREE.Group();
   const container = new THREE.Group();
   container.add(model);
 
   if (rotateZupToYup) {
-    // Sculta exports Z-up with +Y forward; Three.js is Y-up with +Z forward.
-    // Wait: GLTF exporter in Sculta already converts Z-up -> Y-up per glTF spec,
-    // whereas raw STL from CAD is often Z-up.
+    // Raw CAD STLs are often Z-up; Three.js is Y-up.
     model.rotation.x = -Math.PI / 2;
   }
 
@@ -169,24 +172,36 @@ function normalizeModelToSpec(model: THREE.Object3D, spec: RobotSpec, rotateZupT
   const rawBox = new THREE.Box3().setFromObject(container);
   const rawSize = rawBox.getSize(new THREE.Vector3());
 
-  const targetW = Math.min(spec.dimensions.width, KSTU_MAX_DIM_XZ);
-  const targetL = Math.min(spec.dimensions.length, KSTU_MAX_DIM_XZ);
-  const targetH = Math.min(spec.dimensions.height, KSTU_MAX_DIM_Y);
+  let finalScale = 1;
+  if (!isBuiltIn) {
+    const targetW = Math.min(spec.dimensions.width, KSTU_MAX_DIM_XZ);
+    const targetL = Math.min(spec.dimensions.length, KSTU_MAX_DIM_XZ);
+    const targetH = Math.min(spec.dimensions.height, KSTU_MAX_DIM_Y);
 
-  const sx = rawSize.x > 1e-4 ? targetW / rawSize.x : 1;
-  const sz = rawSize.z > 1e-4 ? targetL / rawSize.z : 1;
-  const sy = rawSize.y > 1e-4 ? targetH / rawSize.y : 1;
-  const uniformScale = Math.min(sx, sy, sz);
-  // If dimensions match within 15%, preserve true CAD proportions (scale=1); otherwise fit cleanly
-  const maxRatio = Math.max(sx, sy, sz) / Math.max(0.001, Math.min(sx, sy, sz));
-  const finalScale = maxRatio > 1.35 || rawSize.x > KSTU_MAX_DIM_XZ || rawSize.z > KSTU_MAX_DIM_XZ ? uniformScale : 1;
+    const sx = rawSize.x > 1e-4 ? targetW / rawSize.x : 1;
+    const sz = rawSize.z > 1e-4 ? targetL / rawSize.z : 1;
+    const sy = rawSize.y > 1e-4 ? targetH / rawSize.y : 1;
+    const uniformScale = Math.min(sx, sy, sz);
+    const maxRatio = Math.max(sx, sy, sz) / Math.max(0.001, Math.min(sx, sy, sz));
+    finalScale = maxRatio > 1.35 || rawSize.x > KSTU_MAX_DIM_XZ || rawSize.z > KSTU_MAX_DIM_XZ ? uniformScale : 1;
+  }
 
   container.scale.setScalar(finalScale);
   container.updateMatrixWorld(true);
 
   const scaledBox = new THREE.Box3().setFromObject(container);
   const center = scaledBox.getCenter(new THREE.Vector3());
-  container.position.set(-center.x, -center.y, -center.z);
+  const hy = spec.dimensions.height * 0.48;
+  // Align wheel/chassis bottom (scaledBox.min.y) flush with physics collider bottom (-hy).
+  if (rotateZupToYup) {
+    container.position.set(-center.x, -scaledBox.min.y - hy, -center.z);
+  } else {
+    model.position.set(
+      -center.x / finalScale,
+      (-scaledBox.min.y - hy) / finalScale,
+      -center.z / finalScale,
+    );
+  }
 
   wrapper.add(container);
   wrapper.updateMatrixWorld(true);
@@ -194,16 +209,23 @@ function normalizeModelToSpec(model: THREE.Object3D, spec: RobotSpec, rotateZupT
   return wrapper;
 }
 
-export async function loadRobotModelFromUrl(url: string, spec: RobotSpec): Promise<LoadedRobotModel> {
+export async function loadRobotModelFromUrl(
+  url: string,
+  spec: RobotSpec,
+  isBuiltIn = true,
+): Promise<LoadedRobotModel> {
   const gltf = await gltfLoader.loadAsync(url);
-  const root = normalizeModelToSpec(gltf.scene, spec, false);
+  const root = normalizeModelToSpec(gltf.scene, spec, false, isBuiltIn);
   root.updateMatrixWorld(true);
   const { wheels, leftWheels, rightWheels, weaponNode, sawDiscNode, weaponCenterZ, beaconMaterials } =
     collectAnimatedParts(gltf.scene, spec);
 
-  // Sculta & BattleBots GLBs export +Y forward -> in Three.js Y-up, forward is -Z.
-  // Normalize forward to +Z in simulator body frame using actual weapon mesh center or rear-bumper check.
-  if (weaponCenterZ !== null && weaponCenterZ < -0.01) {
+  // All 26 built-in Sculta/BattleBots GLBs export forward strictly along -Z.
+  // Rotate the centered container around origin by PI so body-frame +Z is forward.
+  if (isBuiltIn) {
+    root.children[0].rotation.y = Math.PI;
+    root.updateMatrixWorld(true);
+  } else if (weaponCenterZ !== null && weaponCenterZ < -0.01) {
     root.children[0].rotation.y = Math.PI;
     root.updateMatrixWorld(true);
   } else if (weaponNode) {
@@ -241,7 +263,7 @@ export async function loadCustomRobotFile(file: File, spec: RobotSpec): Promise<
     });
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = 'chassis';
-    const root = normalizeModelToSpec(mesh, spec, true);
+    const root = normalizeModelToSpec(mesh, spec, true, false);
     return {
       root,
       wheels: [],
@@ -258,7 +280,7 @@ export async function loadCustomRobotFile(file: File, spec: RobotSpec): Promise<
   if (ext === 'glb' || ext === 'gltf') {
     const objectUrl = URL.createObjectURL(file);
     try {
-      return await loadRobotModelFromUrl(objectUrl, spec);
+      return await loadRobotModelFromUrl(objectUrl, spec, false);
     } finally {
       URL.revokeObjectURL(objectUrl);
     }

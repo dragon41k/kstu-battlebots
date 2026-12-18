@@ -520,7 +520,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
     weaponType: 'vert_spinner',
     modelUrl: '/models/huge.glb',
     massKg: 104,
-    dimensions: { width: 1.40, length: 1.00, height: 0.40 },
+    dimensions: { width: 1.36, length: 1.07, height: 0.78 },
     maxSpeedMps: 5.0,
     driveForceN: 900,
     turnTorqueNm: 265,

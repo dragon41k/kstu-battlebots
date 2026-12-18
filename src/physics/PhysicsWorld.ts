@@ -310,15 +310,16 @@ export class PhysicsWorld {
   ): ImpactEvent[] {
     this.elapsedSec += dt;
 
+    const weaponImpacts: ImpactEvent[] = [];
     for (const [id, robot] of this.robots.entries()) {
       const input = inputs[id];
-      this.applyRobotControls(robot, input, dt, weaponAllowed, driveAllowed);
+      this.applyRobotControls(robot, input, dt, weaponAllowed, driveAllowed, weaponImpacts);
     }
 
     this.world.timestep = dt;
     this.world.step(this.eventQueue);
 
-    const impacts: ImpactEvent[] = [];
+    const impacts: ImpactEvent[] = [...weaponImpacts];
     this.eventQueue.drainCollisionEvents((h1, h2, started) => {
       if (!started) return;
       const e1 = this.colliderToEntity.get(h1);
@@ -430,12 +431,22 @@ export class PhysicsWorld {
     return impacts;
   }
 
+  private isHighClearanceProtected(defender: PhysicsRobot, attacker: PhysicsRobot): boolean {
+    if (!defender.spec.highClearance) return false;
+    const wt = attacker.spec.weaponType;
+    if (attacker.spec.id === 'grom_oh' || wt === 'hammer' || wt === 'hammersaw' || wt === 'lifter_spinner') {
+      return false;
+    }
+    return wt === 'horiz_spinner' || wt === 'flipper' || wt === 'wedge' || attacker.spec.dimensions.height < 0.30;
+  }
+
   private applyRobotControls(
     robot: PhysicsRobot,
     input: ControlInput | undefined,
     dt: number,
     weaponAllowed: boolean,
     driveAllowed: boolean,
+    impacts: ImpactEvent[],
   ): void {
     const rot = robot.body.rotation();
     const quat = new THREE.Quaternion(rot.x, rot.y, rot.z, rot.w);
@@ -450,7 +461,7 @@ export class PhysicsWorld {
     const pos = robot.body.translation();
 
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
+    const right = new THREE.Vector3(-1, 0, 0).applyQuaternion(quat);
 
     // Only allow upside-down driving for explicitly invertible robots (e.g. Tombstone)
     const uprightEnough = up.y > 0.45 || (Boolean(robot.spec.invertible) && up.y < -0.45);
@@ -587,7 +598,7 @@ export class PhysicsWorld {
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.15;
         const sawE = computeWeaponEnergyJ(robot.spec.weaponInertiaKgM2, robot.weaponRpm);
         const bonusDmg = Math.round(Math.min(1.1, Math.max(0.25, sawE / 15_000)) * 8);
-        this.tryFlipperStrike(robot, (robot.spec.weaponDamage ?? 9) + bonusDmg);
+        this.tryFlipperStrike(robot, impacts, (robot.spec.weaponDamage ?? 9) + bonusDmg);
         robot.weaponRpm *= 0.72;
       } else {
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.8);
@@ -610,7 +621,7 @@ export class PhysicsWorld {
         robot.weaponLiftRad = 1.0;
         robot.punchActiveSec = 0.28;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.0;
-        this.tryPunchDrumStrike(robot);
+        this.tryPunchDrumStrike(robot, impacts);
       } else if (robot.punchActiveSec <= 0) {
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 3.8);
       }
@@ -632,25 +643,31 @@ export class PhysicsWorld {
       if (triggered && robot.flipperCooldownSec <= 0) {
         robot.weaponLiftRad =
           robot.spec.id === 'sawblaze'
-            ? 0.85
+            ? 0.96
             : robot.spec.id === 'shatter'
-              ? 0.78
+              ? 1.40
               : robot.spec.weaponType === 'hammersaw'
                 ? 1.45
                 : 1.65;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.1;
-        this.tryHammerStrike(robot, robot.spec.weaponDamage ?? 11);
+        if (robot.spec.weaponType === 'hammersaw') {
+          robot.punchActiveSec = 0.26;
+        }
+        this.tryHammerStrike(robot, robot.spec.weaponDamage ?? 11, impacts);
+      } else if (robot.spec.weaponType === 'hammersaw' && robot.punchActiveSec > 0) {
+        // Brief saw-cut hold at bottom of stroke so SawBlaze visibly presses into the opponent
       } else {
-        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 4.2);
+        const returnRate = robot.spec.weaponType === 'hammersaw' ? 2.0 : 4.2;
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * returnRate);
       }
     } else if (robot.spec.weaponType === 'crusher') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (triggered && robot.flipperCooldownSec <= 0 && robot.crushTargetSlot === null) {
-        robot.weaponLiftRad = robot.spec.id === 'quantum' ? 0.55 : 0.72;
+        robot.weaponLiftRad = robot.spec.id === 'quantum' ? 0.48 : 0.72;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.5;
-        this.tryCrusherClamp(robot);
+        this.tryCrusherClamp(robot, impacts);
       } else if (robot.crushTargetSlot !== null && robot.crushHoldSec > 0) {
-        this.stepCrusherHold(robot, dt, weaponAllowed && !activeFailsafe && robot.hp > 0, forward);
+        this.stepCrusherHold(robot, dt, weaponAllowed && !activeFailsafe && robot.hp > 0, forward, impacts);
       } else {
         robot.crushTargetSlot = null;
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.2);
@@ -676,9 +693,10 @@ export class PhysicsWorld {
       // flipper, wedge, lifter
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (triggered && robot.flipperCooldownSec <= 0) {
-        robot.weaponLiftRad = robot.spec.weaponType === 'lifter' ? 0.95 : 0.85;
+        robot.weaponLiftRad =
+          robot.spec.weaponType === 'lifter' || robot.spec.id === 'hydra' ? 0.95 : 0.85;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.15;
-        this.tryFlipperStrike(robot);
+        this.tryFlipperStrike(robot, impacts);
       } else {
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.4);
       }
@@ -706,7 +724,7 @@ export class PhysicsWorld {
     }
   }
 
-  private tryCrusherClamp(attacker: PhysicsRobot): void {
+  private tryCrusherClamp(attacker: PhysicsRobot, impacts: ImpactEvent[]): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
     const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
@@ -717,7 +735,7 @@ export class PhysicsWorld {
       if (target.id === attacker.id || target.hp <= 0) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
-      if (delta.length() < 1.35 && delta.normalize().dot(fwdA) > 0.35) {
+      if (delta.length() < 1.38 && delta.normalize().dot(fwdA) > 0.35) {
         const imp = attacker.spec.flipperImpulseNs || 220;
         target.body.applyImpulse({ x: -fwdA.x * 45, y: imp * 0.25, z: -fwdA.z * 45 }, true);
         const dmg = Math.round((attacker.spec.weaponDamage ?? 20) * 0.5);
@@ -729,12 +747,39 @@ export class PhysicsWorld {
         attacker.crushTargetSlot = target.id;
         attacker.crushHoldSec = 1.65;
         attacker.crushTickAccum = 0;
+        impacts.push({
+          position: new THREE.Vector3((pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, (pA.z + pB.z) * 0.5),
+          energyJ: 2600,
+          attacker: attacker.id,
+          defender: target.id,
+        });
         break;
+      }
+    }
+
+    for (const prop of this.props) {
+      const pP = prop.body.translation();
+      const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
+      if (delta.length() < 1.35 && delta.normalize().dot(fwdA) > 0.35) {
+        const imp = attacker.spec.flipperImpulseNs || 240;
+        prop.body.applyImpulse({ x: -fwdA.x * 55, y: imp * 0.4, z: -fwdA.z * 55 }, true);
+        impacts.push({
+          position: new THREE.Vector3(pP.x, pP.y, pP.z),
+          energyJ: 2000,
+          attacker: attacker.id,
+          defender: 'prop',
+        });
       }
     }
   }
 
-  private stepCrusherHold(attacker: PhysicsRobot, dt: number, canHold: boolean, fwdA: THREE.Vector3): void {
+  private stepCrusherHold(
+    attacker: PhysicsRobot,
+    dt: number,
+    canHold: boolean,
+    fwdA: THREE.Vector3,
+    impacts: ImpactEvent[],
+  ): void {
     if (!canHold || attacker.crushTargetSlot === null) {
       attacker.crushTargetSlot = null;
       attacker.crushHoldSec = 0;
@@ -756,7 +801,7 @@ export class PhysicsWorld {
     }
 
     attacker.crushHoldSec = Math.max(0, attacker.crushHoldSec - dt);
-    attacker.weaponLiftRad = attacker.spec.id === 'quantum' ? 0.5 : 0.65;
+    attacker.weaponLiftRad = attacker.spec.id === 'quantum' ? 0.45 : 0.65;
     const holdPos = new THREE.Vector3(pA.x + fwdA.x * 0.85, pA.y, pA.z + fwdA.z * 0.85);
     const pull = holdPos.sub(new THREE.Vector3(pB.x, pB.y, pB.z));
     target.body.applyImpulse({ x: pull.x * 260 * dt, y: -25 * dt, z: pull.z * 260 * dt }, true);
@@ -769,10 +814,16 @@ export class PhysicsWorld {
       target.lastAttackerSlot = attacker.id;
       target.lastAttackedAtSec = this.elapsedSec;
       attacker.damageDealt += tickDmg;
+      impacts.push({
+        position: new THREE.Vector3(pB.x, pB.y + 0.15, pB.z),
+        energyJ: 1400,
+        attacker: attacker.id,
+        defender: target.id,
+      });
     }
   }
 
-  private tryPunchDrumStrike(attacker: PhysicsRobot): void {
+  private tryPunchDrumStrike(attacker: PhysicsRobot, impacts: ImpactEvent[]): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
     const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
@@ -785,9 +836,13 @@ export class PhysicsWorld {
       if (target.id === attacker.id) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
-      if (delta.length() < 1.25 && delta.normalize().dot(fwdA) > 0.35) {
+      if (delta.length() < 1.28 && delta.normalize().dot(fwdA) > 0.35) {
         const imp = attacker.spec.flipperImpulseNs || 260;
-        target.body.applyImpulse({ x: fwdA.x * imp * 0.75, y: imp * 0.7, z: fwdA.z * imp * 0.75 }, true);
+        const massFactor = Math.max(0.9, target.spec.massKg / 62);
+        target.body.applyImpulse(
+          { x: fwdA.x * imp * 0.75 * massFactor, y: imp * 0.75 * massFactor, z: fwdA.z * imp * 0.75 * massFactor },
+          true,
+        );
         const dmg = (attacker.spec.weaponDamage ?? 11) + drumBonus;
         target.hp = Math.max(0, target.hp - dmg);
         target.lastAttackerSlot = attacker.id;
@@ -795,11 +850,32 @@ export class PhysicsWorld {
         attacker.damageDealt += dmg;
         attacker.aggressionHits += 1;
         attacker.weaponRpm *= 0.72;
+        impacts.push({
+          position: new THREE.Vector3((pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, (pA.z + pB.z) * 0.5),
+          energyJ: Math.max(2500, drumE),
+          attacker: attacker.id,
+          defender: target.id,
+        });
+      }
+    }
+
+    for (const prop of this.props) {
+      const pP = prop.body.translation();
+      const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
+      if (delta.length() < 1.28 && delta.normalize().dot(fwdA) > 0.35) {
+        prop.body.applyImpulse({ x: fwdA.x * 220, y: 185, z: fwdA.z * 220 }, true);
+        attacker.weaponRpm *= 0.78;
+        impacts.push({
+          position: new THREE.Vector3(pP.x, pP.y, pP.z),
+          energyJ: Math.max(2400, drumE),
+          attacker: attacker.id,
+          defender: 'prop',
+        });
       }
     }
   }
 
-  private tryHammerStrike(attacker: PhysicsRobot, damage = 11): void {
+  private tryHammerStrike(attacker: PhysicsRobot, damage: number, impacts: ImpactEvent[]): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
     const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
@@ -811,26 +887,45 @@ export class PhysicsWorld {
       const pB = target.body.translation();
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
-      if (delta.length() < 1.2 && delta.normalize().dot(fwdA) > 0.3) {
+      if (delta.length() < 1.32 && delta.normalize().dot(fwdA) > 0.3) {
         const imp = attacker.spec.flipperImpulseNs;
-        target.body.applyImpulse({ x: fwdA.x * imp * 0.4, y: imp * 0.45, z: fwdA.z * imp * 0.4 }, true);
-        target.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 45, y: 0, z: (Math.random() - 0.5) * 45 }, true);
+        const massFactor = Math.max(0.9, target.spec.massKg / 62);
+        target.body.applyImpulse(
+          { x: fwdA.x * imp * 0.45 * massFactor, y: imp * 0.45 * massFactor, z: fwdA.z * imp * 0.45 * massFactor },
+          true,
+        );
+        target.body.applyTorqueImpulse({ x: (Math.random() - 0.5) * 55, y: 0, z: (Math.random() - 0.5) * 55 }, true);
         target.hp = Math.max(0, target.hp - damage);
+        target.lastAttackerSlot = attacker.id;
+        target.lastAttackedAtSec = this.elapsedSec;
         attacker.damageDealt += damage;
         attacker.aggressionHits += 1;
+        if (attacker.spec.weaponType === 'hammersaw') attacker.weaponRpm *= 0.65;
+        impacts.push({
+          position: new THREE.Vector3((pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, (pA.z + pB.z) * 0.5),
+          energyJ: 3400,
+          attacker: attacker.id,
+          defender: target.id,
+        });
       }
     }
 
     for (const prop of this.props) {
       const pP = prop.body.translation();
       const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
-      if (delta.length() < 1.2 && delta.normalize().dot(fwdA) > 0.3) {
-        prop.body.applyImpulse({ x: fwdA.x * 160, y: 120, z: fwdA.z * 160 }, true);
+      if (delta.length() < 1.32 && delta.normalize().dot(fwdA) > 0.3) {
+        prop.body.applyImpulse({ x: fwdA.x * 185, y: 140, z: fwdA.z * 185 }, true);
+        impacts.push({
+          position: new THREE.Vector3(pP.x, pP.y, pP.z),
+          energyJ: 2400,
+          attacker: attacker.id,
+          defender: 'prop',
+        });
       }
     }
   }
 
-  private tryFlipperStrike(attacker: PhysicsRobot, damageOverride?: number): void {
+  private tryFlipperStrike(attacker: PhysicsRobot, impacts: ImpactEvent[], damageOverride?: number): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
     const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
@@ -843,9 +938,15 @@ export class PhysicsWorld {
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
       const dist = delta.length();
-      if (dist < 1.25 && delta.normalize().dot(fwdA) > 0.35) {
-        const impulse = attacker.spec.flipperImpulseNs;
-        target.body.applyImpulse({ x: fwdA.x * impulse * 0.45, y: impulse, z: fwdA.z * impulse * 0.45 }, true);
+      if (dist < 1.32 && delta.normalize().dot(fwdA) > 0.35) {
+        const protScale = this.isHighClearanceProtected(target, attacker) ? 0.4 : 1.0;
+        const flipLiftBoost = attacker.spec.weaponType === 'flipper' ? 1.45 : 1.05;
+        const massFactor = Math.max(0.85, target.spec.massKg / 62);
+        const impulse = attacker.spec.flipperImpulseNs * protScale * massFactor;
+        target.body.applyImpulse(
+          { x: fwdA.x * impulse * 0.45, y: impulse * flipLiftBoost, z: fwdA.z * impulse * 0.45 },
+          true,
+        );
         target.body.applyTorqueImpulse(
           {
             x: (Math.random() - 0.5) * impulse * 0.25,
@@ -854,23 +955,36 @@ export class PhysicsWorld {
           },
           true,
         );
-        const dmg =
+        const rawDmg =
           damageOverride ??
           (attacker.spec.weaponDamage ?? (attacker.spec.weaponType === 'flipper' ? 7 : attacker.spec.weaponType === 'lifter' ? 5 : 3));
+        const dmg = Math.max(1, Math.round(rawDmg * protScale));
         target.hp = Math.max(0, target.hp - dmg);
         target.lastAttackerSlot = attacker.id;
         target.lastAttackedAtSec = this.elapsedSec;
         attacker.damageDealt += dmg;
         attacker.aggressionHits += 1;
+        impacts.push({
+          position: new THREE.Vector3((pA.x + pB.x) * 0.5, (pA.y + pB.y) * 0.5, (pA.z + pB.z) * 0.5),
+          energyJ: attacker.spec.weaponType === 'flipper' ? 2800 : 1800,
+          attacker: attacker.id,
+          defender: target.id,
+        });
       }
     }
 
     for (const prop of this.props) {
       const pP = prop.body.translation();
       const delta = new THREE.Vector3(pP.x, pP.y, pP.z).sub(posA);
-      if (delta.length() < 1.15 && delta.normalize().dot(fwdA) > 0.35) {
-        const impulse = attacker.spec.flipperImpulseNs;
-        prop.body.applyImpulse({ x: fwdA.x * impulse * 0.35, y: impulse * 0.85, z: fwdA.z * impulse * 0.35 }, true);
+      if (delta.length() < 1.28 && delta.normalize().dot(fwdA) > 0.35) {
+        const impulse = attacker.spec.flipperImpulseNs * (attacker.spec.weaponType === 'flipper' ? 1.3 : 1.0);
+        prop.body.applyImpulse({ x: fwdA.x * impulse * 0.35, y: impulse * 0.9, z: fwdA.z * impulse * 0.35 }, true);
+        impacts.push({
+          position: new THREE.Vector3(pP.x, pP.y, pP.z),
+          energyJ: 1800,
+          attacker: attacker.id,
+          defender: 'prop',
+        });
       }
     }
   }
@@ -901,26 +1015,33 @@ export class PhysicsWorld {
     const aFrontHit = a.spec.fullBody360 || fwdA.dot(dirAtoB) > 0.32;
     const bFrontHit = b.spec.fullBody360 || fwdB.dot(dirAtoB.clone().negate()) > 0.32;
 
-    const aIsSpinner = a.spec.weaponType === 'vert_spinner' || a.spec.weaponType === 'horiz_spinner';
-    const bIsSpinner = b.spec.weaponType === 'vert_spinner' || b.spec.weaponType === 'horiz_spinner';
-    const eA = aIsSpinner && aFrontHit ? computeWeaponEnergyJ(a.spec.weaponInertiaKgM2, a.weaponRpm) : 0;
-    const eB = bIsSpinner && bFrontHit ? computeWeaponEnergyJ(b.spec.weaponInertiaKgM2, b.weaponRpm) : 0;
+    const isActiveSpinner = (r: PhysicsRobot): boolean => {
+      const wt = r.spec.weaponType;
+      if (wt === 'vert_spinner' || wt === 'horiz_spinner' || wt === 'lifter_spinner') return true;
+      return wt === 'punch_drum' && r.punchActiveSec > 0;
+    };
+    const spinnerScale = (r: PhysicsRobot): number => (r.spec.weaponType === 'lifter_spinner' ? 0.65 : 1.0);
+    const eA = isActiveSpinner(a) && aFrontHit ? computeWeaponEnergyJ(a.spec.weaponInertiaKgM2, a.weaponRpm) * spinnerScale(a) : 0;
+    const eB = isActiveSpinner(b) && bFrontHit ? computeWeaponEnergyJ(b.spec.weaponInertiaKgM2, b.weaponRpm) * spinnerScale(b) : 0;
 
     let strongestEvent: ImpactEvent | null = null;
 
     const applySpinnerStrike = (attacker: PhysicsRobot, defender: PhysicsRobot, energyJ: number, dir: THREE.Vector3) => {
       if (energyJ < 250) return;
       attacker.lastHitAtSec = this.elapsedSec;
-      const ratio = Math.min(1, energyJ / 10_000);
-      const launchUp = attacker.spec.weaponType === 'vert_spinner' ? 280 * ratio : 95 * ratio;
-      const pushAway = 320 * ratio;
+      const protScale = this.isHighClearanceProtected(defender, attacker) ? 0.4 : 1.0;
+      const ratio = Math.min(1.5, energyJ / 12_000);
+      const massFactor = Math.max(0.85, defender.spec.massKg / 62);
+      const isVert = attacker.spec.weaponType !== 'horiz_spinner';
+      const launchUp = (isVert ? 280 : 95) * ratio * massFactor * protScale;
+      const pushAway = 320 * ratio * massFactor * protScale;
 
       defender.body.applyImpulse({ x: dir.x * pushAway, y: launchUp, z: dir.z * pushAway }, true);
       defender.body.applyTorqueImpulse(
         {
-          x: (Math.random() - 0.5) * 85 * ratio,
-          y: (attacker.spec.weaponType === 'horiz_spinner' ? 110 : 30) * ratio,
-          z: (Math.random() - 0.5) * 85 * ratio,
+          x: (Math.random() - 0.5) * 85 * ratio * massFactor,
+          y: (attacker.spec.weaponType === 'horiz_spinner' ? 110 : 30) * ratio * massFactor,
+          z: (Math.random() - 0.5) * 85 * ratio * massFactor,
         },
         true,
       );
@@ -932,12 +1053,13 @@ export class PhysicsWorld {
 
       attacker.weaponRpm *= 0.65;
 
-      let dmg = Math.round(4 + ratio * 18);
+      let dmg = Math.round((4 + ratio * 15) * protScale);
       if (defender.spec.weaponType === 'punch_drum' && defender.punchActiveSec <= 0) {
         dmg = Math.round(dmg * 0.8);
       } else if (defender.spec.weaponType === 'wedge') {
         dmg = Math.round(dmg * 0.75);
       }
+      dmg = Math.max(1, dmg);
       defender.hp = Math.max(0, defender.hp - dmg);
       defender.lastAttackerSlot = attacker.id;
       defender.lastAttackedAtSec = this.elapsedSec;
@@ -1014,7 +1136,8 @@ export class PhysicsWorld {
     const pR = r.body.translation();
     const pP = prop.body.translation();
     const dir = new THREE.Vector3(pP.x - pR.x, 0, pP.z - pR.z).normalize();
-    const isSpinner = r.spec.weaponType === 'vert_spinner' || r.spec.weaponType === 'horiz_spinner';
+    const wt = r.spec.weaponType;
+    const isSpinner = wt === 'vert_spinner' || wt === 'horiz_spinner' || wt === 'lifter_spinner' || (wt === 'punch_drum' && r.punchActiveSec > 0);
     const e = isSpinner ? computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm) : 0;
     if (e > 250) {
       r.lastHitAtSec = this.elapsedSec;
@@ -1038,7 +1161,8 @@ export class PhysicsWorld {
 
     const lv = r.body.linvel();
     const speed = Math.hypot(lv.x, lv.z);
-    const isSpinner = r.spec.weaponType === 'vert_spinner' || r.spec.weaponType === 'horiz_spinner';
+    const wt = r.spec.weaponType;
+    const isSpinner = wt === 'vert_spinner' || wt === 'horiz_spinner' || wt === 'lifter_spinner' || (wt === 'punch_drum' && r.punchActiveSec > 0);
     const e = isSpinner ? computeWeaponEnergyJ(r.spec.weaponInertiaKgM2, r.weaponRpm) : 0;
     if (speed > 2.6 || e > 2000) {
       r.lastHitAtSec = this.elapsedSec;

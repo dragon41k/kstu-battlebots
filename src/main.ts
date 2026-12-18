@@ -493,20 +493,20 @@ class SimulatorApp {
 
     if (vis.model.leftWheels.length > 0 || vis.model.rightWheels.length > 0) {
       for (const w of vis.model.leftWheels) {
-        w.rotation.x = snap.wheelAngle;
+        w.rotation.x = -snap.wheelAngle;
       }
       const rightAngle = snap.wheelAngleR ?? snap.wheelAngle;
       for (const w of vis.model.rightWheels) {
-        w.rotation.x = rightAngle;
+        w.rotation.x = -rightAngle;
       }
     } else {
       for (const w of vis.model.wheels) {
-        w.rotation.x = snap.wheelAngle;
+        w.rotation.x = -snap.wheelAngle;
       }
     }
 
     if (vis.model.sawDiscNode) {
-      vis.model.sawDiscNode.rotation.x = snap.wAngle;
+      vis.model.sawDiscNode.rotation.x = vis.spec.id === 'sawblaze' ? -snap.wAngle : snap.wAngle;
     }
 
     if (vis.model.weaponNode) {
@@ -521,6 +521,12 @@ class SimulatorApp {
         }
         vis.model.weaponNode.position.z =
           (vis.model.weaponNode.userData.restZ as number) - snap.wLift * 0.28;
+      } else if (vis.spec.id === 'sawblaze') {
+        vis.model.weaponNode.rotation.x = 0.55 - snap.wLift;
+      } else if (vis.spec.id === 'shatter') {
+        vis.model.weaponNode.rotation.x = 1.05 - snap.wLift;
+      } else if (vis.spec.id === 'quantum') {
+        vis.model.weaponNode.rotation.x = 0.18 - snap.wLift;
       } else if (
         vis.spec.weaponType === 'hammer' ||
         vis.spec.weaponType === 'hammersaw' ||
