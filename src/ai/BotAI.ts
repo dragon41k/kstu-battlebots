@@ -98,6 +98,8 @@ export class BotAI {
       if (dist < 1.9 && Math.abs(angleErr) < 0.5) weapon = 1.0;
     } else if (self.spec.weaponType === 'dash_ram') {
       if (dist > 1.0 && dist < 3.2 && Math.abs(angleErr) < 0.35) weapon = 1.0;
+    } else if (self.spec.weaponType === 'lifter_spinner' || self.spec.weaponType === 'punch_drum') {
+      if (dist < 1.3 && Math.abs(angleErr) < 0.48) weapon = 1.0;
     } else if (dist < 1.25 && Math.abs(angleErr) < 0.48) {
       weapon = 1.0;
     }

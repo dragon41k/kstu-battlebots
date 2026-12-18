@@ -8,7 +8,9 @@ export type WeaponType =
   | 'dash_ram'
   | 'hammersaw'
   | 'crusher'
-  | 'lifter';
+  | 'lifter'
+  | 'lifter_spinner'
+  | 'punch_drum';
 
 export type WeightClass = 'light' | 'medium' | 'heavy' | 'legend';
 
@@ -71,6 +73,10 @@ export interface RobotSpec {
   accentHex: string;
   fullBody360?: boolean;     // true for full-body shell spinners
   invertible?: boolean;      // true if robot can drive inverted (wheels on top too, e.g. Tombstone)
+  recoilScale?: number;
+  gyroScale?: number;
+  omniDrive?: boolean;
+  highClearance?: boolean;
   weightClass?: WeightClass;
   weaponCooldownSec?: number;
   weaponDamage?: number;
@@ -79,6 +85,7 @@ export interface RobotSpec {
 export interface ControlInput {
   throttle: number;  // -1..+1 forward/back (or left track in tank mode)
   steer: number;     // -1..+1 right/left (or right track in tank mode)
+  strafe?: number;   // -1..+1 lateral strafe for omniDrive (Shatter!)
   weapon: number;    // 0..1 spinner throttle or >=0.5 flipper trigger
   invertDrive: boolean;
   failsafe: boolean;
@@ -167,6 +174,7 @@ export interface TransformSnapshot {
   wAngle: number;
   wLift: number;
   wheelAngle: number;
+  wheelAngleR?: number;
 }
 
 export interface NetStatePacket {

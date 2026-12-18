@@ -196,10 +196,13 @@ export class InputManager {
     // Keyboard baseline
     let kbThrottle = 0;
     let kbSteer = 0;
+    let kbStrafe = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) kbThrottle += 1;
     if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) kbThrottle -= 1;
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) kbSteer += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) kbSteer -= 1;
+    if (this.keys.has('KeyZ')) kbStrafe -= 1;
+    if (this.keys.has('KeyC')) kbStrafe += 1;
 
     let kbWeapon = this.weaponLatch ? 1 : 0;
     if (this.keys.has('Space') || this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) {
@@ -270,6 +273,7 @@ export class InputManager {
     return {
       throttle,
       steer,
+      strafe: kbStrafe * this.config.dualRate,
       weapon,
       invertDrive: effectiveInvert,
       failsafe: this.manualFailsafe || this.disconnectFailsafe,

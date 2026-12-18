@@ -1,8 +1,7 @@
 import { InputManager } from '../input/InputManager';
 import {
-  clampWeaponRpmToKstuLimit,
   computeWeaponEnergyJ,
-  KSTU_MAX_MASS_KG,
+  HUD_MAX_ENERGY_J,
   ROBOT_CATALOG,
 } from '../robot/RobotCatalog';
 import {
@@ -54,6 +53,7 @@ export class UIManager {
 
   private selectedMode: GameMode = 'training';
   private selectedRobotId = ROBOT_CATALOG[0].id;
+  private robotFilter: 'all' | 'light' | 'medium' | 'heavy' = 'all';
   private currentCameraMode: CameraMode = 'booth1';
   private calPollHandle: number | null = null;
   private renderedSlotsKey = '';
@@ -244,6 +244,36 @@ export class UIManager {
       drawerBtn.classList.toggle('active-warn', open);
     });
 
+    // Mobile 3D custom upload drawer toggle
+    document.getElementById('btn-toggle-custom')?.addEventListener('click', () => {
+      const box = document.getElementById('custom-upload-box');
+      if (box) {
+        const open = box.classList.toggle('open');
+        document.getElementById('btn-toggle-custom')?.classList.toggle('active-warn', open);
+      }
+    });
+
+    // Class filter pills + dynamic counts
+    const filterButtons = document.querySelectorAll<HTMLButtonElement>('#robot-filter-bar button');
+    const counts = {
+      all: ROBOT_CATALOG.length,
+      light: ROBOT_CATALOG.filter((r) => r.weightClass === 'light').length,
+      medium: ROBOT_CATALOG.filter((r) => !r.weightClass || r.weightClass === 'medium' || r.weightClass === 'legend').length,
+      heavy: ROBOT_CATALOG.filter((r) => r.weightClass === 'heavy').length,
+    };
+    filterButtons.forEach((btn) => {
+      const f = (btn.dataset.filter ?? 'all') as 'all' | 'light' | 'medium' | 'heavy';
+      const label = f === 'all' ? 'Все' : f === 'light' ? 'Лёгкие' : f === 'medium' ? 'Универсал' : 'Тяжёлые';
+      btn.textContent = `${label} (${counts[f]})`;
+      btn.addEventListener('click', () => {
+        this.robotFilter = f;
+        filterButtons.forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        const activeSpec = ROBOT_CATALOG.find((r) => r.id === this.selectedRobotId) ?? ROBOT_CATALOG[0];
+        this.renderRobotList(activeSpec);
+      });
+    });
+
     // Calibration modal triggers
     document.getElementById('btn-open-cal')!.addEventListener('click', () => this.openCalibration());
     document.getElementById('btn-cal-hud')!.addEventListener('click', () => this.openCalibration());
@@ -329,7 +359,12 @@ export class UIManager {
   private renderRobotList(activeSpec: RobotSpec): void {
     const list = document.getElementById('robot-list')!;
     list.innerHTML = '';
-    for (const r of ROBOT_CATALOG) {
+    const filtered = ROBOT_CATALOG.filter((r) => {
+      if (this.robotFilter === 'all') return true;
+      if (this.robotFilter === 'medium') return !r.weightClass || r.weightClass === 'medium' || r.weightClass === 'legend';
+      return r.weightClass === this.robotFilter;
+    });
+    for (const r of filtered) {
       const btn = document.createElement('button');
       btn.className = 'robot-item' + (r.id === activeSpec.id ? ' active' : '');
       btn.innerHTML = `<div class="r-name">${r.name}</div><div class="r-sub">${r.subtitle}</div>`;
@@ -345,19 +380,12 @@ export class UIManager {
   }
 
   updateComplianceNote(spec: RobotSpec): void {
-    const cappedRpm = clampWeaponRpmToKstuLimit(spec.weaponInertiaKgM2, spec.weaponMaxRpm);
-    const eKJ = (computeWeaponEnergyJ(spec.weaponInertiaKgM2, cappedRpm) / 1000).toFixed(2);
     const rawEKJ = computeWeaponEnergyJ(spec.weaponInertiaKgM2, spec.weaponMaxRpm) / 1000;
-    const massOk = spec.massKg <= KSTU_MAX_MASS_KG;
-    const kstuOk = massOk && rawEKJ <= 10.05;
+    const cls = spec.weightClass === 'light' ? 'Лёгкий' : spec.weightClass === 'heavy' ? 'Тяжёлый' : 'Универсал';
     const note = document.getElementById('compliance-note')!;
-    if (kstuOk) {
-      note.textContent = `Паспорт «${spec.name}»: масса ${spec.massKg.toFixed(1)} / 54.4 кг · энергия ${eKJ} / 10.0 кДж · допуск КГТУ OK`;
-      note.style.color = '#86efac';
-    } else {
-      note.textContent = `Паспорт «${spec.name}»: масса ${spec.massKg.toFixed(1)} кг · энергия ${rawEKJ.toFixed(2)} кДж · Открытый тяжёлый класс`;
-      note.style.color = '#fde68a';
-    }
+    const energyStr = rawEKJ > 0.1 ? ` · ${rawEKJ.toFixed(1)} кДж` : '';
+    note.textContent = `${spec.name} (${cls}) · ${spec.massKg.toFixed(0)} кг · ${spec.maxHp} HP · ${spec.maxSpeedMps.toFixed(1)} м/с${energyStr}`;
+    note.style.color = '#86efac';
   }
 
   setPvpStatus(text: string): void {
@@ -449,10 +477,10 @@ export class UIManager {
     const pct = Math.max(0, Math.round((t.hp / t.maxHp) * 100));
     document.getElementById(`hud-${t.id}-hp`)!.textContent = t.eliminated ? 'ВЫБЫЛ' : `${pct}%`;
     (document.getElementById(`hud-${t.id}-hp-bar`) as HTMLElement).style.width = `${pct}%`;
-    document.getElementById(`hud-${t.id}-energy`)!.textContent = `${(t.weaponEnergyJ / 1000).toFixed(2)} / 10.0 кДж`;
+    document.getElementById(`hud-${t.id}-energy`)!.textContent = `${(t.weaponEnergyJ / 1000).toFixed(1)} кДж`;
     document.getElementById(`hud-${t.id}-rpm`)!.textContent = `${t.weaponRpm} об/мин`;
     document.getElementById(`hud-${t.id}-speed`)!.textContent = `${t.speedMps.toFixed(1)} м/с`;
-    (document.getElementById(`hud-${t.id}-energy-bar`) as HTMLElement).style.width = `${Math.min(100, (t.weaponEnergyJ / 10_000) * 100)}%`;
+    (document.getElementById(`hud-${t.id}-energy-bar`) as HTMLElement).style.width = `${Math.min(100, (t.weaponEnergyJ / HUD_MAX_ENERGY_J) * 100)}%`;
   }
 
   updateHud(

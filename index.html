@@ -85,12 +85,13 @@
       <div class="panel hangar-panel">
         <header class="panel-header">
           <div>
-            <h1>КГТУ Арена v2 · Тренажёр пилота</h1>
-            <p class="subtitle">Тяжёлый класс до 54,4 кг · Оружие ≤ 10 кДж · Арена 8×8 / 12×12 м</p>
+            <h1>КГТУ Арена v2 · Боевые роботы</h1>
+            <p class="subtitle">26 роботов · Арена 8×8 / 12×12 м · До 4 игроков</p>
           </div>
           <div class="header-actions">
+            <button id="btn-toggle-custom" class="btn secondary mob-only-btn" title="Своя 3D-модель">3D</button>
             <button id="btn-fullscreen-menu" class="btn secondary">Полный экран</button>
-            <button id="btn-open-cal" class="btn secondary">Настройка RC-пульта</button>
+            <button id="btn-open-cal" class="btn secondary">RC-пульт</button>
           </div>
         </header>
 
@@ -98,83 +99,86 @@
           <section class="card">
             <h2>1. Режим симуляции</h2>
             <div class="sub-box">
-              <label>Арена:
+              <label class="inline-field"><span>Арена:</span>
                 <select id="arena-select">
-                  <option value="expanded_obstacles">Расширенная арена 12 × 12 м (рампа, колонны, пилы)</option>
-                  <option value="kstu_official">Официальная арена КГТУ 8 × 8 м (чистый пол)</option>
+                  <option value="expanded_obstacles">12 × 12 м (рампа, колонны, пилы)</option>
+                  <option value="kstu_official">8 × 8 м КГТУ (чистый пол)</option>
                 </select>
               </label>
             </div>
 
             <div class="mode-tabs" id="mode-tabs">
-              <button data-mode="training" class="active">Тренировка / Полигон</button>
-              <button data-mode="ai">Бой с ИИ (до 4)</button>
-              <button data-mode="pvp">Онлайн PvP (до 4)</button>
+              <button data-mode="training" class="active">Полигон</button>
+              <button data-mode="ai">Бой ИИ (до 4)</button>
+              <button data-mode="pvp">PvP (до 4)</button>
             </div>
 
             <div id="ai-options" class="sub-box hidden">
-              <label>Формат боя:
+              <label class="inline-field"><span>Формат:</span>
                 <select id="ai-count-select">
-                  <option value="2">2 робота (1 на 1)</option>
-                  <option value="3">3 робота (1 на 1 на 1)</option>
-                  <option value="4">4 робота (1 на 1 на 1 на 1)</option>
+                  <option value="2">1 на 1 (2)</option>
+                  <option value="3">1 на 1 на 1 (3)</option>
+                  <option value="4">1 на 1 на 1 на 1 (4)</option>
                 </select>
               </label>
-              <label>Основной соперник (Синий угол):
+              <label class="inline-field"><span>Соперник:</span>
                 <select id="ai-opponent-select"></select>
               </label>
             </div>
 
             <div id="pvp-options" class="sub-box hidden">
-              <label>Адрес WebSocket-сервера:
+              <label class="inline-field"><span>Сервер:</span>
                 <input id="pvp-server-url" type="text" value="ws://localhost:8787" />
               </label>
               <div class="pvp-row">
-                <button id="btn-create-room" class="btn primary">Создать комнату</button>
+                <button id="btn-create-room" class="btn primary">Создать</button>
                 <div class="join-group">
                   <input id="pvp-room-code" type="text" maxlength="4" placeholder="КОД" />
                   <button id="btn-join-room" class="btn secondary">Войти</button>
                 </div>
               </div>
-              <div id="pvp-status" class="pvp-status">Выберите «Создать комнату» или введите код друга.</div>
+              <div id="pvp-status" class="pvp-status">Создайте комнату или введите код друга.</div>
             </div>
 
             <div class="controls-hint">
-              <strong>Управление по умолчанию:</strong><br />
-              • <b>RC-пульт по USB</b> или <b>геймпад</b> (настройка каналов/Expo в «Настройка RC-пульта»)<br />
-              • <b>Телефон / планшет:</b> виртуальный стик слева и кнопка «ОРУЖИЕ» справа (удобнее в горизонтальном экране)<br />
-              • <b>Клавиатура:</b> <code>W A S D</code> / стрелки — ход, <code>Пробел</code> / <code>E</code> — оружие, <code>I</code> — инверсия при перевороте, <code>F</code> — тест failsafe (≤ 1 с), <code>1–6</code> — камеры
+              <strong>Управление:</strong> <code>W A S D</code> / стрелки — ход (поворот вокруг оси), <code>Z C</code> — стрейф (Shatter!), <code>Пробел</code> / <code>E</code> — оружие, <code>V</code> — переворот (SRIMECH), <code>I</code> — инверсия, <code>F</code> — failsafe, <code>1–6</code> — камеры.
             </div>
           </section>
 
-          <section class="card">
-            <h2>2. Выбор робота (Красный угол)</h2>
+          <section class="card robot-picker-card">
+            <h2>2. Выбор робота</h2>
+            <div class="robot-filter-bar" id="robot-filter-bar">
+              <button data-filter="all" class="active">Все (26)</button>
+              <button data-filter="light">Лёгкие (6)</button>
+              <button data-filter="medium">Универсал (14)</button>
+              <button data-filter="heavy">Тяжёлые (6)</button>
+            </div>
             <div class="robot-list" id="robot-list"></div>
 
-            <div class="custom-upload-box">
-              <h3>Загрузить свою 3D-модель (скоро добавите вашего робота)</h3>
-              <p>Форматы <b>.GLB / .GLTF / .STL</b>. Если узлы названы <code>wheel_*</code> и <code>weapon</code>, они будут вращаться автоматически.</p>
+            <div class="custom-upload-box" id="custom-upload-box">
+              <h3>Своя 3D-модель (.GLB / .GLTF / .STL)</h3>
+              <p>Узлы <code>wheel_*</code> / <code>Wheel*</code> и <code>weapon</code> анимируются автоматически.</p>
               <div class="upload-actions">
                 <label class="btn secondary file-btn">
-                  Выбрать файл модели
+                  Модель
                   <input id="custom-model-input" type="file" accept=".glb,.gltf,.stl" hidden />
                 </label>
                 <label class="btn secondary file-btn">
-                  Загрузить JSON ТТХ
+                  JSON ТТХ
                   <input id="custom-json-input" type="file" accept=".json" hidden />
                 </label>
-                <button id="btn-export-json" class="btn secondary">Скачать шаблон JSON</button>
+                <button id="btn-export-json" class="btn secondary">Шаблон JSON</button>
               </div>
-              <div id="custom-model-status" class="muted">Используется встроенная Sculta-модель</div>
+              <div id="custom-model-status" class="muted">Встроенная 3D-модель</div>
             </div>
           </section>
         </div>
 
         <footer class="panel-footer">
           <div class="compliance-note" id="compliance-note">
-            Паспорт робота: масса 53.8 / 54.4 кг · энергия оружия 9.4 / 10.0 кДж · допуск КГТУ OK
+            БАРС-V · 94 кг · 115 HP · 15.5 кДж
           </div>
-          <button id="btn-start-match" class="btn launch">ВЫЕХАТЬ НА АРЕНУ</button>
+          <button id="btn-start-match" class="btn launch">В БОЙ</button>
         </footer>
       </div>
     </div>

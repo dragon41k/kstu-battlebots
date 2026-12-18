@@ -7,7 +7,10 @@ import { KSTU_MAX_DIM_XZ, KSTU_MAX_DIM_Y } from './RobotCatalog';
 export interface LoadedRobotModel {
   root: THREE.Group;
   wheels: THREE.Object3D[];
+  leftWheels: THREE.Object3D[];
+  rightWheels: THREE.Object3D[];
   weaponNode: THREE.Object3D | null;
+  sawDiscNode: THREE.Object3D | null;
   beaconMaterials: THREE.MeshStandardMaterial[];
   weaponSpinAxis: 'x' | 'y';
   weaponPivotOffsetZ: number;
@@ -48,18 +51,24 @@ function collectAnimatedParts(
   spec: RobotSpec,
 ): {
   wheels: THREE.Object3D[];
+  leftWheels: THREE.Object3D[];
+  rightWheels: THREE.Object3D[];
   weaponNode: THREE.Object3D | null;
+  sawDiscNode: THREE.Object3D | null;
+  weaponCenterZ: number | null;
   beaconMaterials: THREE.MeshStandardMaterial[];
 } {
   sceneRoot.updateMatrixWorld(true);
   const rawWheels: THREE.Object3D[] = [];
   let weaponTarget: THREE.Object3D | null = null;
+  let sawDiscTarget: THREE.Object3D | null = null;
   const beaconMaterials: THREE.MeshStandardMaterial[] = [];
 
   const hasWheelAncestor = (node: THREE.Object3D): boolean => {
     let p = node.parent;
     while (p && p !== sceneRoot) {
-      if (p.name.toLowerCase().startsWith('wheel')) return true;
+      const pn = p.name.toLowerCase();
+      if (pn.startsWith('wheel') || pn.includes('wheel')) return true;
       p = p.parent;
     }
     return false;
@@ -67,8 +76,10 @@ function collectAnimatedParts(
 
   sceneRoot.traverse((node) => {
     const name = node.name.toLowerCase();
-    if ((name.startsWith('wheel_') || /^wheel\d/.test(name)) && !hasWheelAncestor(node)) {
+    if ((name.startsWith('wheel_') || /^wheel\d/.test(name) || name.includes('wheel')) && !hasWheelAncestor(node)) {
       rawWheels.push(node);
+    } else if ((name === 'sawdisc' || name.includes('sawdisc')) && !sawDiscTarget) {
+      sawDiscTarget = node;
     } else if (
       (name === 'weapon' || name.includes('spinner') || name.includes('drum') || name.includes('flipper')) &&
       !weaponTarget
@@ -89,34 +100,57 @@ function collectAnimatedParts(
   });
 
   // Wrap each wheel in a pivot at its exact hub center so it rotates around its own axle
+  const leftWheels: THREE.Object3D[] = [];
+  const rightWheels: THREE.Object3D[] = [];
   const wheels: THREE.Object3D[] = rawWheels.map((wheel) => {
     const box = new THREE.Box3().setFromObject(wheel);
     const centerWorld = box.getCenter(new THREE.Vector3());
-    return wrapNodeInPivot(wheel, sceneRoot, `${wheel.name}_pivot`, centerWorld);
+    const pivot = wrapNodeInPivot(wheel, sceneRoot, `${wheel.name}_pivot`, centerWorld);
+    if (centerWorld.x < 0) {
+      leftWheels.push(pivot);
+    } else {
+      rightWheels.push(pivot);
+    }
+    return pivot;
   });
 
-  // Wrap weaponNode in a pivot positioned at its bounding-box center (for spinners)
-  // or rear hinge (for flippers/wedges) so local rotation spins in place.
+  // Wrap weaponNode at its authored node origin when present (all 10 legend GLBs),
+  // otherwise use rear-hinge / center-of-bounds for Sculta models.
   let weaponNode: THREE.Object3D | null = null;
+  let weaponCenterZ: number | null = null;
   if (weaponTarget) {
     const target = weaponTarget as THREE.Object3D;
     const box = new THREE.Box3().setFromObject(target);
     const centerWorld = box.getCenter(new THREE.Vector3());
+    weaponCenterZ = centerWorld.z;
     let pivotWorld: THREE.Vector3;
-    if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge' || spec.weaponType === 'lifter') {
+    if (target.position.lengthSq() > 1e-4) {
+      pivotWorld = target.getWorldPosition(new THREE.Vector3());
+    } else if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge' || spec.weaponType === 'lifter' || spec.weaponType === 'lifter_spinner') {
       pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.max.z - 0.04);
     } else if (spec.weaponType === 'hammer' || spec.weaponType === 'hammersaw' || spec.weaponType === 'crusher') {
       pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, box.max.z - 0.04);
-    } else if (target.position.lengthSq() > 1e-4) {
-      // Models like Bite Force & Minotaur place the Weapon node origin directly at the shaft axle
-      pivotWorld = target.getWorldPosition(new THREE.Vector3());
     } else {
       pivotWorld = centerWorld;
     }
     weaponNode = wrapNodeInPivot(target, sceneRoot, 'weapon_pivot', pivotWorld);
   }
 
-  return { wheels, weaponNode, beaconMaterials };
+  let sawDiscNode: THREE.Object3D | null = null;
+  if (sawDiscTarget) {
+    const disc = sawDiscTarget as THREE.Object3D;
+    const discPos =
+      disc.position.lengthSq() > 1e-4
+        ? disc.getWorldPosition(new THREE.Vector3())
+        : new THREE.Box3().setFromObject(disc).getCenter(new THREE.Vector3());
+    if (weaponCenterZ === null) weaponCenterZ = discPos.z;
+    sawDiscNode = wrapNodeInPivot(disc, sceneRoot, 'sawdisc_pivot', discPos);
+    if (weaponNode) {
+      weaponNode.attach(sawDiscNode);
+    }
+  }
+
+  return { wheels, leftWheels, rightWheels, weaponNode, sawDiscNode, weaponCenterZ, beaconMaterials };
 }
 
 function normalizeModelToSpec(model: THREE.Object3D, spec: RobotSpec, rotateZupToYup: boolean): THREE.Group {
@@ -164,11 +198,15 @@ export async function loadRobotModelFromUrl(url: string, spec: RobotSpec): Promi
   const gltf = await gltfLoader.loadAsync(url);
   const root = normalizeModelToSpec(gltf.scene, spec, false);
   root.updateMatrixWorld(true);
-  const { wheels, weaponNode, beaconMaterials } = collectAnimatedParts(gltf.scene, spec);
+  const { wheels, leftWheels, rightWheels, weaponNode, sawDiscNode, weaponCenterZ, beaconMaterials } =
+    collectAnimatedParts(gltf.scene, spec);
 
-  // Sculta exports +Y forward -> in Three.js Y-up, +Y becomes -Z (forward = -Z or +Z depending on exporter).
-  // Normalize forward to +Z in simulator body frame by checking weapon Z position.
-  if (weaponNode) {
+  // Sculta & BattleBots GLBs export +Y forward -> in Three.js Y-up, forward is -Z.
+  // Normalize forward to +Z in simulator body frame using actual weapon mesh center or rear-bumper check.
+  if (weaponCenterZ !== null && weaponCenterZ < -0.01) {
+    root.children[0].rotation.y = Math.PI;
+    root.updateMatrixWorld(true);
+  } else if (weaponNode) {
     const wp = new THREE.Vector3();
     weaponNode.getWorldPosition(wp);
     if (wp.z < -0.05) {
@@ -180,7 +218,10 @@ export async function loadRobotModelFromUrl(url: string, spec: RobotSpec): Promi
   return {
     root,
     wheels,
+    leftWheels,
+    rightWheels,
     weaponNode,
+    sawDiscNode,
     beaconMaterials,
     weaponSpinAxis: spec.weaponType === 'horiz_spinner' ? 'y' : 'x',
     weaponPivotOffsetZ: spec.dimensions.length * 0.45,
@@ -204,7 +245,10 @@ export async function loadCustomRobotFile(file: File, spec: RobotSpec): Promise<
     return {
       root,
       wheels: [],
+      leftWheels: [],
+      rightWheels: [],
       weaponNode: null,
+      sawDiscNode: null,
       beaconMaterials: [],
       weaponSpinAxis: spec.weaponType === 'horiz_spinner' ? 'y' : 'x',
       weaponPivotOffsetZ: spec.dimensions.length * 0.45,

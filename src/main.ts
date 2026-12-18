@@ -491,8 +491,22 @@ class SimulatorApp {
     vis.wrapper.position.set(snap.p[0], snap.p[1], snap.p[2]);
     vis.wrapper.quaternion.set(snap.q[0], snap.q[1], snap.q[2], snap.q[3]);
 
-    for (const w of vis.model.wheels) {
-      w.rotation.x = snap.wheelAngle;
+    if (vis.model.leftWheels.length > 0 || vis.model.rightWheels.length > 0) {
+      for (const w of vis.model.leftWheels) {
+        w.rotation.x = snap.wheelAngle;
+      }
+      const rightAngle = snap.wheelAngleR ?? snap.wheelAngle;
+      for (const w of vis.model.rightWheels) {
+        w.rotation.x = rightAngle;
+      }
+    } else {
+      for (const w of vis.model.wheels) {
+        w.rotation.x = snap.wheelAngle;
+      }
+    }
+
+    if (vis.model.sawDiscNode) {
+      vis.model.sawDiscNode.rotation.x = snap.wAngle;
     }
 
     if (vis.model.weaponNode) {
@@ -500,6 +514,13 @@ class SimulatorApp {
         vis.model.weaponNode.rotation.x = snap.wAngle;
       } else if (vis.spec.weaponType === 'horiz_spinner') {
         vis.model.weaponNode.rotation.y = snap.wAngle;
+      } else if (vis.spec.weaponType === 'punch_drum') {
+        vis.model.weaponNode.rotation.x = snap.wAngle;
+        if (vis.model.weaponNode.userData.restZ === undefined) {
+          vis.model.weaponNode.userData.restZ = vis.model.weaponNode.position.z;
+        }
+        vis.model.weaponNode.position.z =
+          (vis.model.weaponNode.userData.restZ as number) - snap.wLift * 0.28;
       } else if (
         vis.spec.weaponType === 'hammer' ||
         vis.spec.weaponType === 'hammersaw' ||
@@ -509,7 +530,8 @@ class SimulatorApp {
       } else if (
         vis.spec.weaponType === 'flipper' ||
         vis.spec.weaponType === 'wedge' ||
-        vis.spec.weaponType === 'lifter'
+        vis.spec.weaponType === 'lifter' ||
+        vis.spec.weaponType === 'lifter_spinner'
       ) {
         vis.model.weaponNode.rotation.x = snap.wLift;
       } else if (vis.spec.weaponType === 'dash_ram') {

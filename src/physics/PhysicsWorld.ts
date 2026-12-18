@@ -22,6 +22,7 @@ export interface PhysicsRobot {
   flipperCooldownSec: number;
   selfRightCooldownSec: number;
   wheelAngleRad: number;
+  wheelAngleRightRad: number;
   hp: number;
   inverted: boolean;
   failsafe: boolean;
@@ -31,6 +32,14 @@ export interface PhysicsRobot {
   lastHitAtSec: number;
   lastHazardAtSec: number;
   dashActiveUntilSec: number;
+  punchActiveSec: number;
+  crushTargetSlot: SlotId | null;
+  crushHoldSec: number;
+  crushTickAccum: number;
+  airbornePeakY: number;
+  wasAirborne: boolean;
+  lastAttackerSlot: SlotId | null;
+  lastAttackedAtSec: number;
   flamethrowerActive: boolean;
 }
 
@@ -202,7 +211,7 @@ export class PhysicsWorld {
 
     const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
       .setMass(spec.massKg)
-      .setFriction(0.68)
+      .setFriction(0.16)
       .setRestitution(0.18)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
 
@@ -220,6 +229,7 @@ export class PhysicsWorld {
       flipperCooldownSec: 0,
       selfRightCooldownSec: 0,
       wheelAngleRad: 0,
+      wheelAngleRightRad: 0,
       hp: spec.maxHp,
       inverted: false,
       failsafe: false,
@@ -229,6 +239,14 @@ export class PhysicsWorld {
       lastHitAtSec: -10,
       lastHazardAtSec: -10,
       dashActiveUntilSec: -10,
+      punchActiveSec: 0,
+      crushTargetSlot: null,
+      crushHoldSec: 0,
+      crushTickAccum: 0,
+      airbornePeakY: pos.y,
+      wasAirborne: false,
+      lastAttackerSlot: null,
+      lastAttackedAtSec: -10,
       flamethrowerActive: false,
     };
     this.robots.set(id, robot);
@@ -354,7 +372,7 @@ export class PhysicsWorld {
       }
     }
 
-    // Safety floor anti-tunneling guard for robots & props
+    // Safety floor anti-tunneling guard & fall damage (for high flipper launches like Hydra)
     for (const r of this.robots.values()) {
       const p = r.body.translation();
       if (p.y < 0.05) {
@@ -362,6 +380,35 @@ export class PhysicsWorld {
         r.body.setTranslation({ x: p.x, y: safeY, z: p.z }, true);
         const lv = r.body.linvel();
         if (lv.y < 0) r.body.setLinvel({ x: lv.x, y: 0, z: lv.z }, true);
+      }
+
+      const curPos = r.body.translation();
+      const qCur = r.body.rotation();
+      const upCur = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(qCur.x, qCur.y, qCur.z, qCur.w));
+      const nearGround = curPos.y < r.spec.dimensions.height * 0.95 + 0.32 && Math.abs(upCur.y) > 0.35;
+      if (!nearGround) {
+        r.wasAirborne = true;
+        if (curPos.y > r.airbornePeakY) r.airbornePeakY = curPos.y;
+      } else if (r.wasAirborne) {
+        const dropM = r.airbornePeakY - curPos.y;
+        r.wasAirborne = false;
+        r.airbornePeakY = curPos.y;
+        if (dropM > 1.8 && r.hp > 0) {
+          const fallDmg = Math.min(16, Math.max(3, Math.round((dropM - 1.5) * 4.5)));
+          r.hp = Math.max(0, r.hp - fallDmg);
+          if (r.lastAttackerSlot && this.elapsedSec - r.lastAttackedAtSec < 4.5) {
+            const att = this.robots.get(r.lastAttackerSlot);
+            if (att) att.damageDealt += fallDmg;
+          }
+          impacts.push({
+            position: new THREE.Vector3(curPos.x, curPos.y, curPos.z),
+            energyJ: fallDmg * 180,
+            attacker: r.lastAttackerSlot ?? 'wall',
+            defender: r.id,
+          });
+        }
+      } else {
+        r.airbornePeakY = curPos.y;
       }
     }
 
@@ -419,6 +466,8 @@ export class PhysicsWorld {
       Boolean(input && input.weapon > 0.5) &&
       (robot.spec.weaponType === 'flipper' ||
         robot.spec.weaponType === 'lifter' ||
+        robot.spec.weaponType === 'lifter_spinner' ||
+        robot.spec.weaponType === 'punch_drum' ||
         robot.spec.weaponType === 'hammer' ||
         robot.spec.weaponType === 'hammersaw');
     const wantSelfRight = Boolean(input?.selfRight) || srimechWeapon;
@@ -443,32 +492,58 @@ export class PhysicsWorld {
       const invSign = input.invertDrive ? -1 : 1;
       const throttle = THREE.MathUtils.clamp(input.throttle, -1, 1) * invSign;
       const steer = THREE.MathUtils.clamp(input.steer, -1, 1);
+      const strafe = THREE.MathUtils.clamp(input.strafe ?? 0, -1, 1) * invSign;
 
       const velVec = new THREE.Vector3(lv.x, 0, lv.z);
       const fwdSpeed = velVec.dot(forward);
       const latSpeed = velVec.dot(right);
+      const pureSpin = Math.abs(throttle) < 0.08 && Math.abs(steer) > 0.1;
 
-      const desiredSpeed = throttle * robot.spec.maxSpeedMps;
-      const speedErr = desiredSpeed - fwdSpeed;
-      const maxAccelForce = robot.spec.driveForceN;
-      const driveForceMag = THREE.MathUtils.clamp(speedErr * 160, -maxAccelForce, maxAccelForce);
-      const driveImpulse = forward.clone().multiplyScalar(driveForceMag * dt);
-      robot.body.applyImpulse({ x: driveImpulse.x, y: 0, z: driveImpulse.z }, true);
+      if (pureSpin) {
+        // Clamp longitudinal drift so pure turn spins cleanly around the robot's vertical axis
+        const holdImpulse = forward.clone().multiplyScalar(-fwdSpeed * robot.spec.massKg * 12.0 * dt);
+        robot.body.applyImpulse({ x: holdImpulse.x, y: 0, z: holdImpulse.z }, true);
+      } else {
+        const desiredSpeed = throttle * robot.spec.maxSpeedMps;
+        const speedErr = desiredSpeed - fwdSpeed;
+        const maxAccelForce = robot.spec.driveForceN;
+        const driveForceMag = THREE.MathUtils.clamp(speedErr * 220, -maxAccelForce, maxAccelForce);
+        const driveImpulse = forward.clone().multiplyScalar(driveForceMag * dt);
+        robot.body.applyImpulse({ x: driveImpulse.x, y: 0, z: driveImpulse.z }, true);
+      }
 
-      const lateralGripForce = -latSpeed * robot.spec.massKg * 8.5;
-      const latImpulse = right.clone().multiplyScalar(lateralGripForce * dt);
-      robot.body.applyImpulse({ x: latImpulse.x, y: 0, z: latImpulse.z }, true);
+      if (robot.spec.omniDrive && Math.abs(strafe) > 0.05) {
+        const desiredLat = strafe * robot.spec.maxSpeedMps * 0.85;
+        const latErr = desiredLat - latSpeed;
+        const latForce = THREE.MathUtils.clamp(latErr * 200, -robot.spec.driveForceN, robot.spec.driveForceN);
+        const latImpulse = right.clone().multiplyScalar(latForce * dt);
+        robot.body.applyImpulse({ x: latImpulse.x, y: 0, z: latImpulse.z }, true);
+      } else {
+        const lateralGripForce = -latSpeed * robot.spec.massKg * (pureSpin ? 12.0 : 9.0);
+        const latImpulse = right.clone().multiplyScalar(lateralGripForce * dt);
+        robot.body.applyImpulse({ x: latImpulse.x, y: 0, z: latImpulse.z }, true);
+      }
 
-      const desiredYawRate = -steer * 5.2;
+      const w = robot.spec.dimensions.width;
+      const l = robot.spec.dimensions.length;
+      const approxIyy = (robot.spec.massKg * (w * w + l * l)) / 12;
+      const desiredYawRate = -steer * 5.8;
       const yawErr = desiredYawRate - av.y;
-      const yawTorque = THREE.MathUtils.clamp(yawErr * 32, -robot.spec.turnTorqueNm, robot.spec.turnTorqueNm);
+      const maxYawTorque = Math.max(robot.spec.turnTorqueNm * 1.8, approxIyy * 44);
+      const yawGain = Math.max(58, approxIyy * 22);
+      const yawTorque = THREE.MathUtils.clamp(yawErr * yawGain, -maxYawTorque, maxYawTorque);
       robot.body.applyTorqueImpulse({ x: 0, y: yawTorque * dt, z: 0 }, true);
 
-      robot.wheelAngleRad += (fwdSpeed / 0.075) * dt;
+      const turnRim = -av.y * (w * 0.5);
+      robot.wheelAngleRad += ((fwdSpeed + turnRim) / 0.075) * dt;
+      robot.wheelAngleRightRad += ((fwdSpeed - turnRim) / 0.075) * dt;
     }
 
     if (robot.flipperCooldownSec > 0) {
       robot.flipperCooldownSec = Math.max(0, robot.flipperCooldownSec - dt);
+    }
+    if (robot.punchActiveSec > 0) {
+      robot.punchActiveSec = Math.max(0, robot.punchActiveSec - dt);
     }
 
     if (robot.spec.weaponType === 'vert_spinner' || robot.spec.weaponType === 'horiz_spinner') {
@@ -488,9 +563,56 @@ export class PhysicsWorld {
       robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
 
       if (robot.spec.weaponType === 'vert_spinner' && robot.weaponRpm > 800 && Math.abs(av.y) > 0.4) {
-        const gyroRoll = av.y * (robot.weaponRpm / robot.spec.weaponMaxRpm) * 18 * dt;
+        const gyroScale = robot.spec.gyroScale ?? 1.0;
+        const gyroRoll = av.y * (robot.weaponRpm / robot.spec.weaponMaxRpm) * 18 * gyroScale * dt;
         const rollTorque = forward.clone().multiplyScalar(gyroRoll);
         robot.body.applyTorqueImpulse({ x: rollTorque.x, y: 0, z: rollTorque.z }, true);
+      }
+    } else if (robot.spec.weaponType === 'lifter_spinner') {
+      const active = weaponAllowed && !activeFailsafe && robot.hp > 0;
+      const triggered = active && Boolean(input && input.weapon > 0.5);
+      const targetRpm = triggered ? robot.spec.weaponMaxRpm : active ? robot.spec.weaponMaxRpm * 0.55 : 0;
+      if (targetRpm > robot.weaponRpm) {
+        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.5, robot.spec.weaponSpinUpSec);
+        robot.weaponRpm = Math.min(targetRpm, robot.weaponRpm + spinRate * dt);
+      } else {
+        const coastRate = robot.spec.weaponMaxRpm / Math.max(1.0, robot.spec.weaponCoastDownSec);
+        robot.weaponRpm = Math.max(targetRpm, robot.weaponRpm - coastRate * dt);
+      }
+      const visualOmega = Math.min((robot.weaponRpm * Math.PI * 2) / 60, 23.5);
+      robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
+
+      if (triggered && robot.flipperCooldownSec <= 0) {
+        robot.weaponLiftRad = 1.05;
+        robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.15;
+        const sawE = computeWeaponEnergyJ(robot.spec.weaponInertiaKgM2, robot.weaponRpm);
+        const bonusDmg = Math.round(Math.min(1.1, Math.max(0.25, sawE / 15_000)) * 8);
+        this.tryFlipperStrike(robot, (robot.spec.weaponDamage ?? 9) + bonusDmg);
+        robot.weaponRpm *= 0.72;
+      } else {
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.8);
+      }
+    } else if (robot.spec.weaponType === 'punch_drum') {
+      const active = weaponAllowed && !activeFailsafe && robot.hp > 0;
+      const targetRpm = active ? robot.spec.weaponMaxRpm : 0;
+      if (targetRpm > robot.weaponRpm) {
+        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.5, robot.spec.weaponSpinUpSec);
+        robot.weaponRpm = Math.min(targetRpm, robot.weaponRpm + spinRate * dt);
+      } else {
+        const coastRate = robot.spec.weaponMaxRpm / Math.max(1.0, robot.spec.weaponCoastDownSec);
+        robot.weaponRpm = Math.max(targetRpm, robot.weaponRpm - coastRate * dt);
+      }
+      const visualOmega = Math.min((robot.weaponRpm * Math.PI * 2) / 60, 23.5);
+      robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
+
+      const triggered = active && Boolean(input && input.weapon > 0.5);
+      if (triggered && robot.flipperCooldownSec <= 0) {
+        robot.weaponLiftRad = 1.0;
+        robot.punchActiveSec = 0.28;
+        robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.0;
+        this.tryPunchDrumStrike(robot);
+      } else if (robot.punchActiveSec <= 0) {
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 3.8);
       }
     } else if (robot.spec.weaponType === 'hammer' || robot.spec.weaponType === 'hammersaw') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
@@ -508,7 +630,14 @@ export class PhysicsWorld {
         robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
       }
       if (triggered && robot.flipperCooldownSec <= 0) {
-        robot.weaponLiftRad = 1.65;
+        robot.weaponLiftRad =
+          robot.spec.id === 'sawblaze'
+            ? 0.85
+            : robot.spec.id === 'shatter'
+              ? 0.78
+              : robot.spec.weaponType === 'hammersaw'
+                ? 1.45
+                : 1.65;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.1;
         this.tryHammerStrike(robot, robot.spec.weaponDamage ?? 11);
       } else {
@@ -516,11 +645,14 @@ export class PhysicsWorld {
       }
     } else if (robot.spec.weaponType === 'crusher') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
-      if (triggered && robot.flipperCooldownSec <= 0) {
-        robot.weaponLiftRad = 0.72;
+      if (triggered && robot.flipperCooldownSec <= 0 && robot.crushTargetSlot === null) {
+        robot.weaponLiftRad = robot.spec.id === 'quantum' ? 0.55 : 0.72;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.5;
         this.tryCrusherClamp(robot);
+      } else if (robot.crushTargetSlot !== null && robot.crushHoldSec > 0) {
+        this.stepCrusherHold(robot, dt, weaponAllowed && !activeFailsafe && robot.hp > 0, forward);
       } else {
+        robot.crushTargetSlot = null;
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.2);
       }
     } else if (robot.spec.weaponType === 'flamethrower') {
@@ -582,16 +714,87 @@ export class PhysicsWorld {
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
     for (const target of this.robots.values()) {
+      if (target.id === attacker.id || target.hp <= 0) continue;
+      const pB = target.body.translation();
+      const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
+      if (delta.length() < 1.35 && delta.normalize().dot(fwdA) > 0.35) {
+        const imp = attacker.spec.flipperImpulseNs || 220;
+        target.body.applyImpulse({ x: -fwdA.x * 45, y: imp * 0.25, z: -fwdA.z * 45 }, true);
+        const dmg = Math.round((attacker.spec.weaponDamage ?? 20) * 0.5);
+        target.hp = Math.max(0, target.hp - dmg);
+        target.lastAttackerSlot = attacker.id;
+        target.lastAttackedAtSec = this.elapsedSec;
+        attacker.damageDealt += dmg;
+        attacker.aggressionHits += 1;
+        attacker.crushTargetSlot = target.id;
+        attacker.crushHoldSec = 1.65;
+        attacker.crushTickAccum = 0;
+        break;
+      }
+    }
+  }
+
+  private stepCrusherHold(attacker: PhysicsRobot, dt: number, canHold: boolean, fwdA: THREE.Vector3): void {
+    if (!canHold || attacker.crushTargetSlot === null) {
+      attacker.crushTargetSlot = null;
+      attacker.crushHoldSec = 0;
+      return;
+    }
+    const target = this.robots.get(attacker.crushTargetSlot);
+    if (!target || target.hp <= 0) {
+      attacker.crushTargetSlot = null;
+      attacker.crushHoldSec = 0;
+      return;
+    }
+    const pA = attacker.body.translation();
+    const pB = target.body.translation();
+    const delta = new THREE.Vector3(pB.x - pA.x, 0, pB.z - pA.z);
+    if (delta.length() > 1.75) {
+      attacker.crushTargetSlot = null;
+      attacker.crushHoldSec = 0;
+      return;
+    }
+
+    attacker.crushHoldSec = Math.max(0, attacker.crushHoldSec - dt);
+    attacker.weaponLiftRad = attacker.spec.id === 'quantum' ? 0.5 : 0.65;
+    const holdPos = new THREE.Vector3(pA.x + fwdA.x * 0.85, pA.y, pA.z + fwdA.z * 0.85);
+    const pull = holdPos.sub(new THREE.Vector3(pB.x, pB.y, pB.z));
+    target.body.applyImpulse({ x: pull.x * 260 * dt, y: -25 * dt, z: pull.z * 260 * dt }, true);
+
+    attacker.crushTickAccum += dt;
+    if (attacker.crushTickAccum >= 0.45) {
+      attacker.crushTickAccum = 0;
+      const tickDmg = 4;
+      target.hp = Math.max(0, target.hp - tickDmg);
+      target.lastAttackerSlot = attacker.id;
+      target.lastAttackedAtSec = this.elapsedSec;
+      attacker.damageDealt += tickDmg;
+    }
+  }
+
+  private tryPunchDrumStrike(attacker: PhysicsRobot): void {
+    const pA = attacker.body.translation();
+    const qA = attacker.body.rotation();
+    const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
+    const fwdA = new THREE.Vector3(0, 0, 1).applyQuaternion(quatA);
+    const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
+    const drumE = computeWeaponEnergyJ(attacker.spec.weaponInertiaKgM2, attacker.weaponRpm);
+    const drumBonus = Math.round(Math.min(1, drumE / 11_000) * 6);
+
+    for (const target of this.robots.values()) {
       if (target.id === attacker.id) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
-      if (delta.length() < 1.3 && delta.normalize().dot(fwdA) > 0.35) {
-        const imp = attacker.spec.flipperImpulseNs || 220;
-        target.body.applyImpulse({ x: -fwdA.x * 45, y: imp * 0.25, z: -fwdA.z * 45 }, true);
-        const dmg = attacker.spec.weaponDamage ?? 14;
+      if (delta.length() < 1.25 && delta.normalize().dot(fwdA) > 0.35) {
+        const imp = attacker.spec.flipperImpulseNs || 260;
+        target.body.applyImpulse({ x: fwdA.x * imp * 0.75, y: imp * 0.7, z: fwdA.z * imp * 0.75 }, true);
+        const dmg = (attacker.spec.weaponDamage ?? 11) + drumBonus;
         target.hp = Math.max(0, target.hp - dmg);
+        target.lastAttackerSlot = attacker.id;
+        target.lastAttackedAtSec = this.elapsedSec;
         attacker.damageDealt += dmg;
         attacker.aggressionHits += 1;
+        attacker.weaponRpm *= 0.72;
       }
     }
   }
@@ -627,7 +830,7 @@ export class PhysicsWorld {
     }
   }
 
-  private tryFlipperStrike(attacker: PhysicsRobot): void {
+  private tryFlipperStrike(attacker: PhysicsRobot, damageOverride?: number): void {
     const pA = attacker.body.translation();
     const qA = attacker.body.rotation();
     const quatA = new THREE.Quaternion(qA.x, qA.y, qA.z, qA.w);
@@ -640,7 +843,7 @@ export class PhysicsWorld {
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
       const dist = delta.length();
-      if (dist < 1.15 && delta.normalize().dot(fwdA) > 0.35) {
+      if (dist < 1.25 && delta.normalize().dot(fwdA) > 0.35) {
         const impulse = attacker.spec.flipperImpulseNs;
         target.body.applyImpulse({ x: fwdA.x * impulse * 0.45, y: impulse, z: fwdA.z * impulse * 0.45 }, true);
         target.body.applyTorqueImpulse(
@@ -651,8 +854,12 @@ export class PhysicsWorld {
           },
           true,
         );
-        const dmg = attacker.spec.weaponDamage ?? (attacker.spec.weaponType === 'flipper' ? 7 : attacker.spec.weaponType === 'lifter' ? 5 : 3);
+        const dmg =
+          damageOverride ??
+          (attacker.spec.weaponDamage ?? (attacker.spec.weaponType === 'flipper' ? 7 : attacker.spec.weaponType === 'lifter' ? 5 : 3));
         target.hp = Math.max(0, target.hp - dmg);
+        target.lastAttackerSlot = attacker.id;
+        target.lastAttackedAtSec = this.elapsedSec;
         attacker.damageDealt += dmg;
         attacker.aggressionHits += 1;
       }
@@ -717,12 +924,23 @@ export class PhysicsWorld {
         },
         true,
       );
-      attacker.body.applyImpulse({ x: -dir.x * pushAway * 0.35, y: 20 * ratio, z: -dir.z * pushAway * 0.35 }, true);
+      const recoil = attacker.spec.recoilScale ?? 1.0;
+      attacker.body.applyImpulse(
+        { x: -dir.x * pushAway * 0.35 * recoil, y: 20 * ratio * recoil, z: -dir.z * pushAway * 0.35 * recoil },
+        true,
+      );
 
       attacker.weaponRpm *= 0.65;
 
-      const dmg = Math.round(4 + ratio * 18);
+      let dmg = Math.round(4 + ratio * 18);
+      if (defender.spec.weaponType === 'punch_drum' && defender.punchActiveSec <= 0) {
+        dmg = Math.round(dmg * 0.8);
+      } else if (defender.spec.weaponType === 'wedge') {
+        dmg = Math.round(dmg * 0.75);
+      }
       defender.hp = Math.max(0, defender.hp - dmg);
+      defender.lastAttackerSlot = attacker.id;
+      defender.lastAttackedAtSec = this.elapsedSec;
       attacker.damageDealt += dmg;
       attacker.aggressionHits += 1;
 
@@ -850,6 +1068,7 @@ export class PhysicsWorld {
       wAngle: r.weaponAngleRad,
       wLift: r.weaponLiftRad,
       wheelAngle: r.wheelAngleRad,
+      wheelAngleR: r.wheelAngleRightRad,
     };
   }
 }

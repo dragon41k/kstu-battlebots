@@ -12,7 +12,7 @@ export class TouchControls {
   private input: InputManager;
   private stickPointerId: number | null = null;
   private weaponPointerId: number | null = null;
-  private readonly maxRadius = 46;
+  private readonly maxRadius = 36;
 
   constructor(input: InputManager) {
     this.input = input;
@@ -66,8 +66,10 @@ export class TouchControls {
     this.stickKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
     const nx = dx / this.maxRadius;
     const ny = dy / this.maxRadius;
-    // Up (-dy) = forward (+throttle), Right (+dx) = steer right (+steer)
-    this.input.setTouchDrive(-ny, nx);
+    // Snap horizontal push to pure zero-throttle spin around vertical axis
+    const pureSpinSnap = Math.abs(nx) > 0.32 && Math.abs(ny) < 0.35;
+    const throttle = pureSpinSnap ? 0 : -ny;
+    this.input.setTouchDrive(throttle, nx);
   }
 
   private bindEvents(): void {
