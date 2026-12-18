@@ -69,6 +69,39 @@ export function getArenaConfig(id: ArenaId): ArenaConfig {
     };
   }
 
+  if (id === 'mega_18x18') {
+    return {
+      id: 'mega_18x18',
+      halfSize: 9.0, // 18 x 18 m
+      height: 5.0,
+      cornerOffset: 6.8,
+      boothZ: 11.4,
+      overheadY: 16.8,
+      hasObstacles: true,
+      ramp: { halfBottom: 2.3, halfTop: 1.0, height: 0.24 },
+      pillars: [
+        { x: -4.4, z: -4.4, radius: 0.45, height: 0.85 },
+        { x: 4.4, z: -4.4, radius: 0.45, height: 0.85 },
+        { x: 4.4, z: 4.4, radius: 0.45, height: 0.85 },
+        { x: -4.4, z: 4.4, radius: 0.45, height: 0.85 },
+        { x: 0, z: -5.6, radius: 0.45, height: 0.85 },
+        { x: 0, z: 5.6, radius: 0.45, height: 0.85 },
+      ],
+      deflectors: [
+        { x: -3.2, z: -8.55, w: 1.8, h: 0.55, d: 0.9 },
+        { x: 3.2, z: 8.55, w: 1.8, h: 0.55, d: 0.9 },
+        { x: -8.55, z: 3.4, w: 0.9, h: 0.55, d: 1.8 },
+        { x: 8.55, z: -3.4, w: 0.9, h: 0.55, d: 1.8 },
+      ],
+      floorSaws: [
+        { x: 0, z: -3.3, radius: 0.52 },
+        { x: 0, z: 3.3, radius: 0.52 },
+        { x: -3.8, z: 0, radius: 0.52 },
+        { x: 3.8, z: 0, radius: 0.52 },
+      ],
+    };
+  }
+
   return {
     id: 'expanded_obstacles',
     halfSize: 6.0, // 12 x 12 m
@@ -168,7 +201,7 @@ export function buildKstuArena(arenaId: ArenaId = 'expanded_obstacles'): ArenaBu
 
   // Hall outer floor
   const hallFloor = new THREE.Mesh(
-    new THREE.PlaneGeometry(42, 42),
+    new THREE.PlaneGeometry(56, 56),
     new THREE.MeshStandardMaterial({ color: 0x161920, roughness: 0.9, metalness: 0.1 }),
   );
   hallFloor.rotation.x = -Math.PI / 2;
@@ -237,6 +270,8 @@ export function buildKstuArena(arenaId: ArenaId = 'expanded_obstacles'): ArenaBu
   makeStartZone(zoneOffset, zoneOffset, 0x3b82f6);   // Blue
   makeStartZone(-zoneOffset, zoneOffset, 0x22c55e);  // Green
   makeStartZone(zoneOffset, -zoneOffset, 0xeab308);  // Yellow
+  makeStartZone(-zoneOffset, 0, 0xa855f7);           // Purple (Team A center-west)
+  makeStartZone(zoneOffset, 0, 0x06b6d4);            // Cyan (Team B center-east)
 
   // 0.5m Steel Kickplates
   const kickMat = new THREE.MeshStandardMaterial({ color: 0x262b33, metalness: 0.8, roughness: 0.35 });

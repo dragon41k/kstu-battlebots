@@ -41,9 +41,11 @@
       </div>
 
       <div id="touch-controls" class="touch-controls hidden">
-        <div class="stick-base" id="touch-stick-base">
-          <div class="stick-crosshair"></div>
-          <div class="stick-knob" id="touch-stick-knob"></div>
+        <div class="stick-zone" id="touch-stick-zone">
+          <div class="stick-base" id="touch-stick-base">
+            <div class="stick-crosshair"></div>
+            <div class="stick-knob" id="touch-stick-knob"></div>
+          </div>
         </div>
         <div class="touch-actions">
           <div class="touch-sub-row">
@@ -86,7 +88,7 @@
         <header class="panel-header">
           <div>
             <h1>КГТУ Арена v2 · Боевые роботы</h1>
-            <p class="subtitle">26 роботов · Арена 8×8 / 12×12 м · До 4 игроков</p>
+            <p class="subtitle">26 роботов · Арена 8×8 / 12×12 / 18×18 м · До 6 игроков · 2×2 / 3×3</p>
           </div>
           <div class="header-actions">
             <button id="btn-toggle-custom" class="btn secondary mob-only-btn" title="Своя 3D-модель">3D</button>
@@ -102,6 +104,7 @@
               <label class="inline-field"><span>Арена:</span>
                 <select id="arena-select">
                   <option value="expanded_obstacles">12 × 12 м (рампа, колонны, пилы)</option>
+                  <option value="mega_18x18">18 × 18 м Мега (препятствия, до 6)</option>
                   <option value="kstu_official">8 × 8 м КГТУ (чистый пол)</option>
                 </select>
               </label>
@@ -109,16 +112,19 @@
 
             <div class="mode-tabs" id="mode-tabs">
               <button data-mode="training" class="active">Полигон</button>
-              <button data-mode="ai">Бой ИИ (до 4)</button>
-              <button data-mode="pvp">PvP (до 4)</button>
+              <button data-mode="ai">Бой ИИ (до 6)</button>
+              <button data-mode="pvp">PvP (до 6)</button>
             </div>
 
             <div id="ai-options" class="sub-box hidden">
               <label class="inline-field"><span>Формат:</span>
                 <select id="ai-count-select">
                   <option value="2">1 на 1 (2)</option>
-                  <option value="3">1 на 1 на 1 (3)</option>
-                  <option value="4">1 на 1 на 1 на 1 (4)</option>
+                  <option value="3">Каждый за себя (3)</option>
+                  <option value="4">Каждый за себя (4)</option>
+                  <option value="2v2">Командный 2 на 2 (4)</option>
+                  <option value="6">Каждый за себя (6)</option>
+                  <option value="3v3">Командный 3 на 3 (6)</option>
                 </select>
               </label>
               <label class="inline-field"><span>Соперник:</span>
@@ -136,6 +142,16 @@
                   <input id="pvp-room-code" type="text" maxlength="4" placeholder="КОД" />
                   <button id="btn-join-room" class="btn secondary">Войти</button>
                 </div>
+              </div>
+              <div id="pvp-lobby-bar" class="pvp-lobby-bar hidden">
+                <label id="pvp-format-wrap" class="inline-field hidden"><span>Формат:</span>
+                  <select id="pvp-format-select">
+                    <option value="ffa">Каждый за себя</option>
+                    <option value="team_2v2">Командный 2 на 2</option>
+                    <option value="team_3v3">Командный 3 на 3</option>
+                  </select>
+                </label>
+                <button id="btn-pvp-ready" class="btn secondary pvp-ready-btn hidden" type="button">Готово</button>
               </div>
               <div id="pvp-status" class="pvp-status">Создайте комнату или введите код друга.</div>
             </div>

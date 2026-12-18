@@ -11,9 +11,14 @@ const DIST_DIR = path.resolve(__dirname, '../dist');
 const PORT = Number(process.env.PORT || 8787);
 const TEAM_USER = process.env.TEAM_USER || 'kstu';
 const TEAM_PASSWORD = process.env.TEAM_PASSWORD || '';
-const PROTOCOL_VERSION = 3;
+const PROTOCOL_VERSION = 4;
 
-const ALL_SLOTS = ['red', 'blue', 'green', 'yellow'];
+const ALL_SLOTS = ['red', 'blue', 'green', 'yellow', 'purple', 'cyan'];
+const VALID_FORMATS = new Set(['ffa', 'team_2v2', 'team_3v3']);
+
+function getSlotTeam(slot) {
+  return slot === 'red' || slot === 'green' || slot === 'purple' ? 'A' : 'B';
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -130,7 +135,7 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-/** @type {Map<string, { code: string; clients: Map<string, { ws: WebSocket; robotId: string }> }>} */
+/** @type {Map<string, { code: string; matchFormat: string; clients: Map<string, { ws: WebSocket; robotId: string; ready: boolean }> }>} */
 const rooms = new Map();
 
 function makeCode() {
@@ -153,7 +158,7 @@ function getPlayersRoster(room) {
   for (const slot of ALL_SLOTS) {
     const entry = room.clients.get(slot);
     if (entry) {
-      players.push({ slot, robotId: entry.robotId });
+      players.push({ slot, robotId: entry.robotId, ready: Boolean(entry.ready) });
     }
   }
   return players;
@@ -207,10 +212,16 @@ wss.on('connection', (ws) => {
       currentCode = code;
       currentSlot = 'red';
       const clients = new Map();
-      clients.set('red', { ws, robotId: msg.robotId || 'bars_v' });
-      const room = { code, clients };
+      clients.set('red', { ws, robotId: msg.robotId || 'bars_v', ready: true });
+      const room = { code, matchFormat: 'ffa', clients };
       rooms.set(code, room);
-      send(ws, { type: 'room_created', code, slot: 'red', players: getPlayersRoster(room) });
+      send(ws, {
+        type: 'room_created',
+        code,
+        slot: 'red',
+        players: getPlayersRoster(room),
+        matchFormat: room.matchFormat,
+      });
       return;
     }
 
@@ -227,15 +238,21 @@ wss.on('connection', (ws) => {
       }
       const freeSlot = ALL_SLOTS.find((s) => s !== 'red' && !room.clients.has(s));
       if (!freeSlot) {
-        send(ws, { type: 'error', message: `Комната ${code} заполнена (максимум 4 игрока)` });
+        send(ws, { type: 'error', message: `Комната ${code} заполнена (максимум 6 игроков).` });
         return;
       }
       currentCode = code;
       currentSlot = freeSlot;
-      room.clients.set(freeSlot, { ws, robotId: msg.robotId || 'tulpar_h' });
+      room.clients.set(freeSlot, { ws, robotId: msg.robotId || 'tulpar_h', ready: false });
       const players = getPlayersRoster(room);
-      send(ws, { type: 'room_joined', code, slot: freeSlot, players });
-      broadcast(room, { type: 'room_players', players }, freeSlot);
+      send(ws, {
+        type: 'room_joined',
+        code,
+        slot: freeSlot,
+        players,
+        matchFormat: room.matchFormat,
+      });
+      broadcast(room, { type: 'room_players', players, matchFormat: room.matchFormat }, freeSlot);
       return;
     }
 
@@ -246,13 +263,69 @@ wss.on('connection', (ws) => {
       const entry = room.clients.get(currentSlot);
       if (entry) {
         entry.robotId = msg.robotId;
-        broadcast(room, { type: 'room_players', players: getPlayersRoster(room) });
+        if (currentSlot !== 'red') {
+          entry.ready = false;
+        }
+        broadcast(room, { type: 'room_players', players: getPlayersRoster(room), matchFormat: room.matchFormat });
+      }
+      return;
+    }
+
+    if (msg.type === 'set_ready') {
+      const entry = room.clients.get(currentSlot);
+      if (entry && currentSlot !== 'red') {
+        entry.ready = Boolean(msg.ready);
+        broadcast(room, { type: 'room_players', players: getPlayersRoster(room), matchFormat: room.matchFormat });
+      }
+      return;
+    }
+
+    if (msg.type === 'set_format' && currentSlot === 'red') {
+      if (VALID_FORMATS.has(msg.matchFormat)) {
+        room.matchFormat = msg.matchFormat;
+        broadcast(room, { type: 'room_players', players: getPlayersRoster(room), matchFormat: room.matchFormat });
       }
       return;
     }
 
     if (msg.type === 'start_match' && currentSlot === 'red') {
-      broadcast(room, msg, 'red');
+      if (room.clients.size < 2) {
+        send(ws, { type: 'error', message: 'Нужно минимум 2 игрока для старта матча.' });
+        return;
+      }
+      for (const [slot, entry] of room.clients.entries()) {
+        if (slot !== 'red' && !entry.ready) {
+          send(ws, { type: 'error', message: 'Не все участники нажали «Готово»!' });
+          return;
+        }
+      }
+      const nextFormat = VALID_FORMATS.has(msg.matchFormat) ? msg.matchFormat : room.matchFormat;
+      room.matchFormat = nextFormat;
+      if (nextFormat === 'team_2v2' || nextFormat === 'team_3v3') {
+        let countA = 0;
+        let countB = 0;
+        for (const slot of room.clients.keys()) {
+          if (getSlotTeam(slot) === 'A') countA++;
+          else countB++;
+        }
+        if (countA < 1 || countB < 1) {
+          send(ws, { type: 'error', message: 'Для командного боя нужны игроки в обеих командах (А и Б).' });
+          return;
+        }
+      }
+
+      const rosterSnapshot = getPlayersRoster(room);
+      broadcast(
+        room,
+        { ...msg, roster: rosterSnapshot, matchFormat: room.matchFormat },
+        'red',
+      );
+      for (const [slot, entry] of room.clients.entries()) {
+        if (slot !== 'red') {
+          entry.ready = false;
+        }
+      }
+      broadcast(room, { type: 'room_players', players: getPlayersRoster(room), matchFormat: room.matchFormat });
       return;
     }
 
@@ -292,7 +365,7 @@ wss.on('connection', (ws) => {
     } else {
       room.clients.delete(currentSlot);
       broadcast(room, { type: 'peer_left', slot: currentSlot });
-      broadcast(room, { type: 'room_players', players: getPlayersRoster(room) });
+      broadcast(room, { type: 'room_players', players: getPlayersRoster(room), matchFormat: room.matchFormat });
     }
   });
 });

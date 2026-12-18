@@ -1,6 +1,7 @@
 import {
   ArenaId,
   ControlInput,
+  MatchFormat,
   NetMessage,
   NetStatePacket,
   PVP_PROTOCOL_VERSION,
@@ -10,10 +11,10 @@ import {
 
 export interface MultiplayerCallbacks {
   onStatus: (text: string) => void;
-  onRoomCreated: (code: string, slot: SlotId, players: RosterEntry[]) => void;
-  onRoomJoined: (code: string, slot: SlotId, players: RosterEntry[]) => void;
-  onRoomPlayers: (players: RosterEntry[]) => void;
-  onStartMatch: (roster: RosterEntry[], arenaId: ArenaId) => void;
+  onRoomCreated: (code: string, slot: SlotId, players: RosterEntry[], matchFormat: MatchFormat) => void;
+  onRoomJoined: (code: string, slot: SlotId, players: RosterEntry[], matchFormat: MatchFormat) => void;
+  onRoomPlayers: (players: RosterEntry[], matchFormat: MatchFormat) => void;
+  onStartMatch: (roster: RosterEntry[], arenaId: ArenaId, matchFormat: MatchFormat) => void;
   onRemoteInput: (slot: SlotId, input: ControlInput) => void;
   onRemoteTapOut?: (slot: SlotId) => void;
   onRemoteState: (packet: NetStatePacket) => void;
@@ -27,6 +28,7 @@ export class MultiplayerClient {
   private slot: SlotId | null = null;
   private roomCode: string | null = null;
   private players: RosterEntry[] = [];
+  private matchFormat: MatchFormat = 'ffa';
   private callbacks: MultiplayerCallbacks;
 
   constructor(callbacks: MultiplayerCallbacks) {
@@ -47,6 +49,21 @@ export class MultiplayerClient {
 
   getPlayers(): RosterEntry[] {
     return this.players;
+  }
+
+  getMatchFormat(): MatchFormat {
+    return this.matchFormat;
+  }
+
+  isLocalReady(): boolean {
+    if (!this.slot) return false;
+    if (this.slot === 'red') return true;
+    return Boolean(this.players.find((p) => p.slot === this.slot)?.ready);
+  }
+
+  areAllGuestsReady(): boolean {
+    const guests = this.players.filter((p) => p.slot !== 'red');
+    return guests.length > 0 && guests.every((g) => Boolean(g.ready));
   }
 
   isConnected(): boolean {
@@ -90,20 +107,27 @@ export class MultiplayerClient {
         this.slot = msg.slot;
         this.roomCode = msg.code;
         this.players = msg.players;
-        this.callbacks.onRoomCreated(msg.code, msg.slot, msg.players);
+        this.matchFormat = msg.matchFormat ?? 'ffa';
+        this.callbacks.onRoomCreated(msg.code, msg.slot, msg.players, this.matchFormat);
         break;
       case 'room_joined':
         this.slot = msg.slot;
         this.roomCode = msg.code;
         this.players = msg.players;
-        this.callbacks.onRoomJoined(msg.code, msg.slot, msg.players);
+        this.matchFormat = msg.matchFormat ?? 'ffa';
+        this.callbacks.onRoomJoined(msg.code, msg.slot, msg.players, this.matchFormat);
         break;
       case 'room_players':
         this.players = msg.players;
-        this.callbacks.onRoomPlayers(msg.players);
+        if (msg.matchFormat) this.matchFormat = msg.matchFormat;
+        this.callbacks.onRoomPlayers(msg.players, this.matchFormat);
         break;
       case 'start_match':
-        this.callbacks.onStartMatch(msg.roster, msg.arenaId ?? 'expanded_obstacles');
+        this.callbacks.onStartMatch(
+          msg.roster,
+          msg.arenaId ?? 'expanded_obstacles',
+          msg.matchFormat ?? this.matchFormat,
+        );
         break;
       case 'input':
         if (msg.slot) {
@@ -154,8 +178,16 @@ export class MultiplayerClient {
     this.send({ type: 'select_robot', robotId });
   }
 
-  sendStartMatch(roster: RosterEntry[], arenaId: ArenaId): void {
-    this.send({ type: 'start_match', roster, arenaId });
+  sendSetReady(ready: boolean): void {
+    this.send({ type: 'set_ready', ready });
+  }
+
+  sendSetFormat(matchFormat: MatchFormat): void {
+    this.send({ type: 'set_format', matchFormat });
+  }
+
+  sendStartMatch(roster: RosterEntry[], arenaId: ArenaId, matchFormat: MatchFormat = this.matchFormat): void {
+    this.send({ type: 'start_match', roster, arenaId, matchFormat });
   }
 
   sendGuestInput(input: ControlInput): void {
@@ -178,5 +210,6 @@ export class MultiplayerClient {
     this.slot = null;
     this.roomCode = null;
     this.players = [];
+    this.matchFormat = 'ffa';
   }
 }

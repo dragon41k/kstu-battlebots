@@ -1,8 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { ArenaConfig, getArenaConfig } from '../arena/KstuArena';
+import { ChassisColliderSpec, WheelColliderSpec } from '../robot/ModelLoader';
 import { computeWeaponEnergyJ } from '../robot/RobotCatalog';
-import { ControlInput, RobotSpec, SlotId, TransformSnapshot } from '../types';
+import { ControlInput, getSlotTeam, RobotSpec, SlotId, TransformSnapshot } from '../types';
 
 export interface ImpactEvent {
   position: THREE.Vector3;
@@ -15,7 +16,8 @@ export interface PhysicsRobot {
   id: SlotId;
   spec: RobotSpec;
   body: RAPIER.RigidBody;
-  colliderHandle: number;
+  colliderHandles: number[];
+  lowestColliderY: number;
   weaponRpm: number;
   weaponAngleRad: number;
   weaponLiftRad: number;
@@ -63,6 +65,15 @@ export class PhysicsWorld {
   >();
   private props: PhysicsProp[] = [];
   private elapsedSec = 0;
+  private teamMode = false;
+
+  setTeamMode(enabled: boolean): void {
+    this.teamMode = enabled;
+  }
+
+  private isTeammate(a: SlotId, b: SlotId): boolean {
+    return this.teamMode && a !== b && getSlotTeam(a) === getSlotTeam(b);
+  }
 
   async init(initialConfig: ArenaConfig = getArenaConfig('expanded_obstacles')): Promise<void> {
     await RAPIER.init();
@@ -171,7 +182,9 @@ export class PhysicsWorld {
 
   clearRobots(): void {
     for (const r of this.robots.values()) {
-      this.colliderToEntity.delete(r.colliderHandle);
+      for (const h of r.colliderHandles) {
+        this.colliderToEntity.delete(h);
+      }
       this.world.removeRigidBody(r.body);
     }
     this.robots.clear();
@@ -188,10 +201,18 @@ export class PhysicsWorld {
     this.props = [];
   }
 
-  spawnRobot(id: SlotId, spec: RobotSpec, pos: THREE.Vector3, yawRad: number): PhysicsRobot {
+  spawnRobot(
+    id: SlotId,
+    spec: RobotSpec,
+    pos: THREE.Vector3,
+    yawRad: number,
+    colliderLayout?: { chassis: ChassisColliderSpec | null; wheels: WheelColliderSpec[]; lowestY?: number },
+  ): PhysicsRobot {
     const existing = this.robots.get(id);
     if (existing) {
-      this.colliderToEntity.delete(existing.colliderHandle);
+      for (const h of existing.colliderHandles) {
+        this.colliderToEntity.delete(h);
+      }
       this.world.removeRigidBody(existing.body);
     }
 
@@ -204,25 +225,50 @@ export class PhysicsWorld {
       .setCanSleep(false);
 
     const body = this.world.createRigidBody(rbDesc);
+    const colliderHandles: number[] = [];
 
-    const hx = spec.dimensions.width * 0.48;
-    const hy = spec.dimensions.height * 0.48;
-    const hz = spec.dimensions.length * 0.48;
+    const wheels = colliderLayout?.wheels ?? [];
+    const cSpec = colliderLayout?.chassis;
+    const hx = cSpec ? cSpec.hx : spec.dimensions.width * 0.48;
+    const hy = cSpec ? cSpec.hy : spec.dimensions.height * 0.48;
+    const hz = cSpec ? cSpec.hz : spec.dimensions.length * 0.48;
+    const chassisMass = wheels.length > 0 ? spec.massKg * 0.72 : spec.massKg;
 
     const colDesc = RAPIER.ColliderDesc.cuboid(hx, hy, hz)
-      .setMass(spec.massKg)
-      .setFriction(0.16)
+      .setTranslation(cSpec ? cSpec.cx : 0, cSpec ? cSpec.cy : 0, cSpec ? cSpec.cz : 0)
+      .setMass(chassisMass)
+      .setFriction(0.22)
       .setRestitution(0.18)
       .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
 
     const collider = this.world.createCollider(colDesc, body);
     this.colliderToEntity.set(collider.handle, { kind: 'robot', id });
+    colliderHandles.push(collider.handle);
+
+    if (wheels.length > 0) {
+      const wheelMass = (spec.massKg * 0.28) / wheels.length;
+      for (const w of wheels) {
+        const wDesc = RAPIER.ColliderDesc.cylinder(w.halfWidth, w.radius)
+          .setTranslation(w.x, w.y, w.z)
+          .setRotation({ x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 })
+          .setMass(wheelMass)
+          .setFriction(0.16)
+          .setRestitution(0.14)
+          .setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+        const wCol = this.world.createCollider(wDesc, body);
+        this.colliderToEntity.set(wCol.handle, { kind: 'robot', id });
+        colliderHandles.push(wCol.handle);
+      }
+    }
+
+    const lowestColliderY = colliderLayout?.lowestY ?? (cSpec ? cSpec.cy - hy : -hy);
 
     const robot: PhysicsRobot = {
       id,
       spec,
       body,
-      colliderHandle: collider.handle,
+      colliderHandles,
+      lowestColliderY,
       weaponRpm: 0,
       weaponAngleRad: 0,
       weaponLiftRad: 0,
@@ -376,9 +422,9 @@ export class PhysicsWorld {
     // Safety floor anti-tunneling guard & fall damage (for high flipper launches like Hydra)
     for (const r of this.robots.values()) {
       const p = r.body.translation();
-      if (p.y < 0.05) {
-        const safeY = Math.max(0.08, r.spec.dimensions.height * 0.48);
-        r.body.setTranslation({ x: p.x, y: safeY, z: p.z }, true);
+      const minCenterY = Math.max(0.08, -r.lowestColliderY);
+      if (p.y < minCenterY * 0.35) {
+        r.body.setTranslation({ x: p.x, y: minCenterY + 0.01, z: p.z }, true);
         const lv = r.body.linvel();
         if (lv.y < 0) r.body.setLinvel({ x: lv.x, y: 0, z: lv.z }, true);
       }
@@ -386,7 +432,7 @@ export class PhysicsWorld {
       const curPos = r.body.translation();
       const qCur = r.body.rotation();
       const upCur = new THREE.Vector3(0, 1, 0).applyQuaternion(new THREE.Quaternion(qCur.x, qCur.y, qCur.z, qCur.w));
-      const nearGround = curPos.y < r.spec.dimensions.height * 0.95 + 0.32 && Math.abs(upCur.y) > 0.35;
+      const nearGround = curPos.y < Math.max(minCenterY, r.spec.dimensions.height * 0.5) + 0.35 && Math.abs(upCur.y) > 0.35;
       if (!nearGround) {
         r.wasAirborne = true;
         if (curPos.y > r.airbornePeakY) r.airbornePeakY = curPos.y;
@@ -463,10 +509,11 @@ export class PhysicsWorld {
     const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
     const right = new THREE.Vector3(-1, 0, 0).applyQuaternion(quat);
 
-    // Only allow upside-down driving for explicitly invertible robots (e.g. Tombstone)
+    // Only allow upside-down driving for explicitly invertible robots (e.g. Tombstone / ЭЛЬДАР)
     const uprightEnough = up.y > 0.45 || (Boolean(robot.spec.invertible) && up.y < -0.45);
     // Allow grounded driving even on the 0.19m center pyramid ramp
-    const grounded = pos.y < robot.spec.dimensions.height * 0.95 + 0.25 && uprightEnough;
+    const lowestExtent = Math.max(0.10, -robot.lowestColliderY);
+    const grounded = pos.y < Math.max(lowestExtent, robot.spec.dimensions.height * 0.5) + 0.35 && uprightEnough;
 
     if (robot.selfRightCooldownSec > 0) {
       robot.selfRightCooldownSec = Math.max(0, robot.selfRightCooldownSec - dt);
@@ -582,48 +629,54 @@ export class PhysicsWorld {
     } else if (robot.spec.weaponType === 'lifter_spinner') {
       const active = weaponAllowed && !activeFailsafe && robot.hp > 0;
       const triggered = active && Boolean(input && input.weapon > 0.5);
-      const targetRpm = triggered ? robot.spec.weaponMaxRpm : active ? robot.spec.weaponMaxRpm * 0.55 : 0;
+      // Spin disc ONLY while user holds weapon input (no automatic spin!)
+      const targetRpm = triggered ? robot.spec.weaponMaxRpm : 0;
       if (targetRpm > robot.weaponRpm) {
-        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.5, robot.spec.weaponSpinUpSec);
+        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.45, robot.spec.weaponSpinUpSec * 0.65);
         robot.weaponRpm = Math.min(targetRpm, robot.weaponRpm + spinRate * dt);
       } else {
-        const coastRate = robot.spec.weaponMaxRpm / Math.max(1.0, robot.spec.weaponCoastDownSec);
-        robot.weaponRpm = Math.max(targetRpm, robot.weaponRpm - coastRate * dt);
+        const coastSec = Math.min(2.2, Math.max(0.6, robot.spec.weaponCoastDownSec));
+        const coastRate = robot.spec.weaponMaxRpm / coastSec;
+        robot.weaponRpm = Math.max(0, robot.weaponRpm - coastRate * dt);
       }
       const visualOmega = Math.min((robot.weaponRpm * Math.PI * 2) / 60, 23.5);
       robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
 
       if (triggered && robot.flipperCooldownSec <= 0) {
-        robot.weaponLiftRad = 1.05;
+        robot.weaponLiftRad = 1.0;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.15;
         const sawE = computeWeaponEnergyJ(robot.spec.weaponInertiaKgM2, robot.weaponRpm);
         const bonusDmg = Math.round(Math.min(1.1, Math.max(0.25, sawE / 15_000)) * 8);
         this.tryFlipperStrike(robot, impacts, (robot.spec.weaponDamage ?? 9) + bonusDmg);
         robot.weaponRpm *= 0.72;
       } else {
-        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.8);
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 1.9);
       }
     } else if (robot.spec.weaponType === 'punch_drum') {
       const active = weaponAllowed && !activeFailsafe && robot.hp > 0;
-      const targetRpm = active ? robot.spec.weaponMaxRpm : 0;
+      const triggered = active && Boolean(input && input.weapon > 0.5);
+      // Spin drum ONLY while user holds weapon input (no automatic spin!)
+      const targetRpm = triggered ? robot.spec.weaponMaxRpm : 0;
       if (targetRpm > robot.weaponRpm) {
-        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.5, robot.spec.weaponSpinUpSec);
+        const spinRate = robot.spec.weaponMaxRpm / Math.max(0.45, robot.spec.weaponSpinUpSec * 0.65);
         robot.weaponRpm = Math.min(targetRpm, robot.weaponRpm + spinRate * dt);
       } else {
-        const coastRate = robot.spec.weaponMaxRpm / Math.max(1.0, robot.spec.weaponCoastDownSec);
-        robot.weaponRpm = Math.max(targetRpm, robot.weaponRpm - coastRate * dt);
+        const coastSec = Math.min(2.0, Math.max(0.6, robot.spec.weaponCoastDownSec));
+        const coastRate = robot.spec.weaponMaxRpm / coastSec;
+        robot.weaponRpm = Math.max(0, robot.weaponRpm - coastRate * dt);
       }
       const visualOmega = Math.min((robot.weaponRpm * Math.PI * 2) / 60, 23.5);
       robot.weaponAngleRad = (robot.weaponAngleRad + visualOmega * dt) % (Math.PI * 2);
 
-      const triggered = active && Boolean(input && input.weapon > 0.5);
       if (triggered && robot.flipperCooldownSec <= 0) {
-        robot.weaponLiftRad = 1.0;
-        robot.punchActiveSec = 0.28;
+        robot.punchActiveSec = 0.42;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.0;
         this.tryPunchDrumStrike(robot, impacts);
-      } else if (robot.punchActiveSec <= 0) {
-        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 3.8);
+      }
+      if (robot.punchActiveSec > 0.14) {
+        robot.weaponLiftRad = Math.min(1.0, robot.weaponLiftRad + dt * 9.0);
+      } else {
+        robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * 2.2);
       }
     } else if (robot.spec.weaponType === 'hammer' || robot.spec.weaponType === 'hammersaw') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
@@ -644,10 +697,10 @@ export class PhysicsWorld {
         robot.weaponLiftRad =
           robot.spec.id === 'sawblaze'
             ? 0.96
-            : robot.spec.id === 'shatter'
-              ? 1.40
-              : robot.spec.weaponType === 'hammersaw'
-                ? 1.45
+            : robot.spec.id === 'skorpion_hs'
+              ? 0.86
+              : robot.spec.id === 'shatter'
+                ? 1.38
                 : 1.65;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.1;
         if (robot.spec.weaponType === 'hammersaw') {
@@ -655,7 +708,7 @@ export class PhysicsWorld {
         }
         this.tryHammerStrike(robot, robot.spec.weaponDamage ?? 11, impacts);
       } else if (robot.spec.weaponType === 'hammersaw' && robot.punchActiveSec > 0) {
-        // Brief saw-cut hold at bottom of stroke so SawBlaze visibly presses into the opponent
+        // Brief saw-cut hold at bottom of stroke so SawBlaze/Skorpion visibly press into opponent
       } else {
         const returnRate = robot.spec.weaponType === 'hammersaw' ? 2.0 : 4.2;
         robot.weaponLiftRad = Math.max(0, robot.weaponLiftRad - dt * returnRate);
@@ -663,7 +716,7 @@ export class PhysicsWorld {
     } else if (robot.spec.weaponType === 'crusher') {
       const triggered = weaponAllowed && !activeFailsafe && input && robot.hp > 0 && input.weapon > 0.5;
       if (triggered && robot.flipperCooldownSec <= 0 && robot.crushTargetSlot === null) {
-        robot.weaponLiftRad = robot.spec.id === 'quantum' ? 0.48 : 0.72;
+        robot.weaponLiftRad = robot.spec.id === 'quantum' ? 0.48 : 0.45;
         robot.flipperCooldownSec = robot.spec.weaponCooldownSec ?? 1.5;
         this.tryCrusherClamp(robot, impacts);
       } else if (robot.crushTargetSlot !== null && robot.crushHoldSec > 0) {
@@ -712,7 +765,7 @@ export class PhysicsWorld {
     const dps = attacker.spec.weaponDamage ?? 13;
 
     for (const target of this.robots.values()) {
-      if (target.id === attacker.id || target.hp <= 0) continue;
+      if (target.id === attacker.id || target.hp <= 0 || this.isTeammate(attacker.id, target.id)) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
       const dist = delta.length();
@@ -732,7 +785,7 @@ export class PhysicsWorld {
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
     for (const target of this.robots.values()) {
-      if (target.id === attacker.id || target.hp <= 0) continue;
+      if (target.id === attacker.id || target.hp <= 0 || this.isTeammate(attacker.id, target.id)) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
       if (delta.length() < 1.38 && delta.normalize().dot(fwdA) > 0.35) {
@@ -801,7 +854,7 @@ export class PhysicsWorld {
     }
 
     attacker.crushHoldSec = Math.max(0, attacker.crushHoldSec - dt);
-    attacker.weaponLiftRad = attacker.spec.id === 'quantum' ? 0.45 : 0.65;
+    attacker.weaponLiftRad = attacker.spec.id === 'quantum' ? 0.45 : 0.42;
     const holdPos = new THREE.Vector3(pA.x + fwdA.x * 0.85, pA.y, pA.z + fwdA.z * 0.85);
     const pull = holdPos.sub(new THREE.Vector3(pB.x, pB.y, pB.z));
     target.body.applyImpulse({ x: pull.x * 260 * dt, y: -25 * dt, z: pull.z * 260 * dt }, true);
@@ -833,7 +886,7 @@ export class PhysicsWorld {
     const drumBonus = Math.round(Math.min(1, drumE / 11_000) * 6);
 
     for (const target of this.robots.values()) {
-      if (target.id === attacker.id) continue;
+      if (target.id === attacker.id || this.isTeammate(attacker.id, target.id)) continue;
       const pB = target.body.translation();
       const delta = new THREE.Vector3(pB.x, pB.y, pB.z).sub(posA);
       if (delta.length() < 1.28 && delta.normalize().dot(fwdA) > 0.35) {
@@ -883,7 +936,7 @@ export class PhysicsWorld {
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
     for (const target of this.robots.values()) {
-      if (target.id === attacker.id) continue;
+      if (target.id === attacker.id || this.isTeammate(attacker.id, target.id)) continue;
       const pB = target.body.translation();
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
@@ -933,7 +986,7 @@ export class PhysicsWorld {
     const posA = new THREE.Vector3(pA.x, pA.y, pA.z);
 
     for (const target of this.robots.values()) {
-      if (target.id === attacker.id) continue;
+      if (target.id === attacker.id || this.isTeammate(attacker.id, target.id)) continue;
       const pB = target.body.translation();
       const posB = new THREE.Vector3(pB.x, pB.y, pB.z);
       const delta = posB.clone().sub(posA);
@@ -990,6 +1043,7 @@ export class PhysicsWorld {
   }
 
   private resolveRobotVsRobot(idA: SlotId, idB: SlotId): ImpactEvent | null {
+    if (this.isTeammate(idA, idB)) return null;
     const a = this.robots.get(idA);
     const b = this.robots.get(idB);
     if (!a || !b) return null;

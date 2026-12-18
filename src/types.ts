@@ -14,7 +14,7 @@ export type WeaponType =
 
 export type WeightClass = 'light' | 'medium' | 'heavy' | 'legend';
 
-export type ArenaId = 'expanded_obstacles' | 'kstu_official';
+export type ArenaId = 'mega_18x18' | 'expanded_obstacles' | 'kstu_official';
 
 export type GameMode = 'training' | 'ai' | 'pvp';
 
@@ -24,20 +24,35 @@ export type MixerMode = 'arcade' | 'tank';
 
 export type SignalLightState = 'red' | 'yellow' | 'green';
 
-export type SlotId = 'red' | 'blue' | 'green' | 'yellow';
+export type SlotId = 'red' | 'blue' | 'green' | 'yellow' | 'purple' | 'cyan';
 
-export const ALL_SLOTS: SlotId[] = ['red', 'blue', 'green', 'yellow'];
+export type TeamId = 'A' | 'B';
+
+export type MatchFormat = 'ffa' | 'team_2v2' | 'team_3v3';
+
+export const ALL_SLOTS: SlotId[] = ['red', 'blue', 'green', 'yellow', 'purple', 'cyan'];
 
 export const SLOT_LABELS: Record<SlotId, string> = {
   red: 'Красный',
   blue: 'Синий',
   green: 'Зелёный',
   yellow: 'Жёлтый',
+  purple: 'Фиолетовый',
+  cyan: 'Бирюзовый',
 };
+
+export function getSlotTeam(slot: SlotId): TeamId {
+  return slot === 'red' || slot === 'green' || slot === 'purple' ? 'A' : 'B';
+}
+
+export function isTeamFormat(format: MatchFormat | undefined): boolean {
+  return format === 'team_2v2' || format === 'team_3v3';
+}
 
 export interface RosterEntry {
   slot: SlotId;
   robotId: string;
+  ready?: boolean;
 }
 
 export type MatchPhase =
@@ -144,6 +159,7 @@ export interface JudgeBreakdown {
 
 export interface MatchResult {
   winner: SlotId | 'draw';
+  winnerTeam?: TeamId;
   reason: string;
   judges?: JudgeBreakdown[];
   redTotal?: number;
@@ -153,6 +169,7 @@ export interface MatchResult {
 export interface MatchHudState {
   phase: MatchPhase;
   mode: GameMode;
+  matchFormat?: MatchFormat;
   signalLight: SignalLightState;
   countdownValue: number; // 3, 2, 1, 0
   remainingSec: number;   // 180 -> 0
@@ -185,16 +202,18 @@ export interface NetStatePacket {
   sparks?: Array<{ x: number; y: number; z: number; count: number }>;
 }
 
-export const PVP_PROTOCOL_VERSION = 3;
+export const PVP_PROTOCOL_VERSION = 4;
 
 export type NetMessage =
   | { type: 'create_room'; robotId: string; protocol?: number }
-  | { type: 'room_created'; code: string; slot: SlotId; players: RosterEntry[] }
+  | { type: 'room_created'; code: string; slot: SlotId; players: RosterEntry[]; matchFormat?: MatchFormat }
   | { type: 'join_room'; code: string; robotId: string; protocol?: number }
-  | { type: 'room_joined'; code: string; slot: SlotId; players: RosterEntry[] }
-  | { type: 'room_players'; players: RosterEntry[] }
+  | { type: 'room_joined'; code: string; slot: SlotId; players: RosterEntry[]; matchFormat?: MatchFormat }
+  | { type: 'room_players'; players: RosterEntry[]; matchFormat?: MatchFormat }
   | { type: 'select_robot'; robotId: string }
-  | { type: 'start_match'; roster: RosterEntry[]; arenaId?: ArenaId }
+  | { type: 'set_ready'; ready: boolean }
+  | { type: 'set_format'; matchFormat: MatchFormat }
+  | { type: 'start_match'; roster: RosterEntry[]; arenaId?: ArenaId; matchFormat?: MatchFormat }
   | { type: 'tap_out'; slot?: SlotId }
   | { type: 'input'; slot?: SlotId; input: ControlInput }
   | NetStatePacket

@@ -21,6 +21,9 @@ import {
   CameraMode,
   ControlInput,
   GameMode,
+  getSlotTeam,
+  isTeamFormat,
+  MatchFormat,
   MatchHudState,
   NetStatePacket,
   RobotSpec,
@@ -29,7 +32,7 @@ import {
   SlotId,
   TransformSnapshot,
 } from './types';
-import { UIManager } from './ui/UIManager';
+import { AiPreset, UIManager } from './ui/UIManager';
 
 interface VisualRobot {
   wrapper: THREE.Group;
@@ -52,7 +55,8 @@ class SimulatorApp {
   private arenaId: ArenaId = 'expanded_obstacles';
   private arenaBuild!: ArenaBuildResult;
   private mode: GameMode = 'training';
-  private aiCount: 2 | 3 | 4 = 2;
+  private aiPreset: AiPreset = '2';
+  private currentMatchFormat: MatchFormat = 'ffa';
   private playerSpec: RobotSpec = structuredClone(ROBOT_CATALOG[0]);
   private opponentSpec: RobotSpec = structuredClone(ROBOT_CATALOG[1]);
   private customModelFile: File | null = null;
@@ -76,22 +80,22 @@ class SimulatorApp {
 
     this.mp = new MultiplayerClient({
       onStatus: (text) => this.ui.setPvpStatus(text),
-      onRoomCreated: (code, _slot, players) => {
-        this.renderRoomRoster(code, players, true);
+      onRoomCreated: (code, _slot, players, matchFormat) => {
+        this.renderRoomRoster(code, players, true, matchFormat);
       },
-      onRoomJoined: (code, _slot, players) => {
-        this.renderRoomRoster(code, players, false);
+      onRoomJoined: (code, _slot, players, matchFormat) => {
+        this.renderRoomRoster(code, players, false, matchFormat);
       },
-      onRoomPlayers: (players) => {
+      onRoomPlayers: (players, matchFormat) => {
         const code = this.mp.getRoomCode() ?? '----';
-        this.renderRoomRoster(code, players, this.mp.isHost());
+        this.renderRoomRoster(code, players, this.mp.isHost(), matchFormat);
       },
-      onStartMatch: (roster, arenaId) => {
+      onStartMatch: (roster, arenaId, matchFormat) => {
         this.mode = 'pvp';
         if (arenaId !== this.arenaId) {
           this.applyArena(arenaId);
         }
-        void this.startMatchWithRoster(roster);
+        void this.startMatchWithRoster(roster, matchFormat);
       },
       onRemoteInput: (slot, inp) => {
         this.remoteInputs[slot] = inp;
@@ -110,11 +114,18 @@ class SimulatorApp {
         }
       },
       onRematch: () => {
-        void this.startMatchWithRoster(this.activeRoster);
+        void this.startMatchWithRoster(this.activeRoster, this.currentMatchFormat);
       },
       onPeerLeft: (slot) => {
         if (slot === 'red') {
           this.ui.setPvpStatus('Хост закрыл комнату.');
+          this.ui.updatePvpLobbyControls({
+            inRoom: false,
+            isHost: false,
+            localReady: false,
+            canStart: false,
+            matchFormat: 'ffa',
+          });
         } else {
           delete this.remoteInputs[slot];
         }
@@ -131,7 +142,7 @@ class SimulatorApp {
         if (this.mode === 'pvp' && this.mp.isHost()) {
           this.mp.sendRematch();
         }
-        void this.startMatchWithRoster(this.activeRoster);
+        void this.startMatchWithRoster(this.activeRoster, this.currentMatchFormat);
       },
       onTapOut: () => {
         if (this.isGuestRole()) {
@@ -155,9 +166,13 @@ class SimulatorApp {
       },
       onSelectMode: (mode) => {
         this.mode = mode;
+        if (mode === 'pvp' && this.mp.isConnected()) {
+          const code = this.mp.getRoomCode() ?? '----';
+          this.renderRoomRoster(code, this.mp.getPlayers(), this.mp.isHost(), this.mp.getMatchFormat());
+        }
       },
-      onSelectAiCount: (count) => {
-        this.aiCount = count;
+      onSelectAiPreset: (preset) => {
+        this.aiPreset = preset;
       },
       onSelectPlayerRobot: (robotId) => {
         this.customModelFile = null;
@@ -183,6 +198,15 @@ class SimulatorApp {
       },
       onJoinRoom: (url, code) => {
         void this.mp.joinRoom(url, code, this.playerSpec.id).catch(() => {});
+      },
+      onTogglePvpReady: () => {
+        if (!this.mp.isConnected() || this.mp.isHost()) return;
+        this.mp.sendSetReady(!this.mp.isLocalReady());
+      },
+      onSelectPvpFormat: (format) => {
+        if (this.mp.isConnected() && this.mp.isHost()) {
+          this.mp.sendSetFormat(format);
+        }
       },
     });
 
@@ -261,45 +285,91 @@ class SimulatorApp {
         return { pos: [-c, 0.14, c], yaw: Math.PI * 0.75 };
       case 'yellow':
         return { pos: [c, 0.14, -c], yaw: -Math.PI * 0.25 };
+      case 'purple':
+        return { pos: [-c, 0.14, 0], yaw: Math.PI * 0.5 };
+      case 'cyan':
+        return { pos: [c, 0.14, 0], yaw: -Math.PI * 0.5 };
     }
   }
 
-  private renderRoomRoster(code: string, players: RosterEntry[], isHost: boolean): void {
+  private getPvpStartReadiness(
+    players: RosterEntry[],
+    matchFormat: MatchFormat,
+  ): { canStart: boolean; reason?: string } {
+    if (players.length < 2) {
+      return { canStart: false, reason: 'ЖДЁМ ИГРОКА' };
+    }
+    const guests = players.filter((p) => p.slot !== 'red');
+    const unready = guests.filter((g) => !g.ready);
+    if (unready.length > 0) {
+      return { canStart: false, reason: `ЖДЁМ ГОТОВ (${guests.length - unready.length}/${guests.length})` };
+    }
+    if (isTeamFormat(matchFormat)) {
+      const hasA = players.some((p) => getSlotTeam(p.slot) === 'A');
+      const hasB = players.some((p) => getSlotTeam(p.slot) === 'B');
+      if (!hasA || !hasB) {
+        return { canStart: false, reason: 'НУЖНЫ 2 КОМАНДЫ' };
+      }
+    }
+    return { canStart: true };
+  }
+
+  private renderRoomRoster(
+    code: string,
+    players: RosterEntry[],
+    isHost: boolean,
+    matchFormat: MatchFormat = 'ffa',
+  ): void {
     const mySlot = this.mp.getSlot();
     const list = players
       .map((p) => {
         const name = getRobotSpecById(p.robotId).name;
         const you = p.slot === mySlot ? ' (Вы)' : '';
-        return `${SLOT_LABELS[p.slot]}${you}: ${name}`;
+        const badge = p.slot === 'red' ? '👑' : p.ready ? '✅' : '⏳';
+        return `${badge} ${SLOT_LABELS[p.slot]}${you}: ${name}`;
       })
       .join(' · ');
 
+    const readiness = this.getPvpStartReadiness(players, matchFormat);
+    const fmtLabel = matchFormat === 'team_2v2' ? '2 на 2' : matchFormat === 'team_3v3' ? '3 на 3' : 'FFA';
     const tail = isHost
-      ? players.length >= 2
-        ? 'Можно стартовать сейчас (пустые слоты пропустятся) или ждать до 4 игроков.'
-        : 'Ждём минимум 1 соперника (можно до 4 игроков).'
-      : 'Ожидаем старт от хоста (Красный)...';
+      ? readiness.canStart
+        ? 'Все готовы — можно начинать!'
+        : players.length < 2
+          ? 'Ждём соперников (до 6 игроков).'
+          : 'Ждём, пока все нажмут «Готово».'
+      : this.mp.isLocalReady()
+        ? 'Вы готовы! Ожидаем старт от хоста.'
+        : 'Нажмите «Готово», чтобы хост смог начать.';
 
-    this.ui.setPvpStatus(`Комната ${code} (${players.length}/4): ${list}. ${tail}`);
+    this.ui.setPvpStatus(`Комната ${code} (${players.length}/6 · ${fmtLabel}): ${list}. ${tail}`);
+    this.ui.updatePvpLobbyControls({
+      inRoom: true,
+      isHost,
+      localReady: this.mp.isLocalReady(),
+      canStart: readiness.canStart,
+      startBlockReason: readiness.reason,
+      matchFormat,
+    });
   }
 
   private setupRendererAndLights(): void {
     this.scene.background = new THREE.Color(0x0b0f16);
-    this.scene.fog = new THREE.Fog(0x0b0f16, 20, 46);
+    this.scene.fog = new THREE.Fog(0x0b0f16, 28, 68);
 
     const hemi = new THREE.HemisphereLight(0xdbeafe, 0x1e293b, 0.85);
     this.scene.add(hemi);
 
     const overheadKey = new THREE.DirectionalLight(0xffffff, 1.8);
-    overheadKey.position.set(3.5, 11.5, 3.5);
+    overheadKey.position.set(4.5, 13.5, 4.5);
     overheadKey.castShadow = true;
     overheadKey.shadow.mapSize.set(2048, 2048);
     overheadKey.shadow.camera.near = 1;
-    overheadKey.shadow.camera.far = 26;
-    overheadKey.shadow.camera.left = -7;
-    overheadKey.shadow.camera.right = 7;
-    overheadKey.shadow.camera.top = 7;
-    overheadKey.shadow.camera.bottom = -7;
+    overheadKey.shadow.camera.far = 34;
+    overheadKey.shadow.camera.left = -10.5;
+    overheadKey.shadow.camera.right = 10.5;
+    overheadKey.shadow.camera.top = 10.5;
+    overheadKey.shadow.camera.bottom = -10.5;
     this.scene.add(overheadKey);
 
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.65);
@@ -318,53 +388,76 @@ class SimulatorApp {
     return this.mode === 'pvp' && !this.mp.isHost();
   }
 
-  private buildAiRoster(): RosterEntry[] {
+  private buildAiSetup(): { roster: RosterEntry[]; matchFormat: MatchFormat } {
+    const count =
+      this.aiPreset === '2v2'
+        ? 4
+        : this.aiPreset === '3v3' || this.aiPreset === '6'
+          ? 6
+          : this.aiPreset === '4'
+            ? 4
+            : this.aiPreset === '3'
+              ? 3
+              : 2;
+    const matchFormat: MatchFormat =
+      this.aiPreset === '2v2' ? 'team_2v2' : this.aiPreset === '3v3' ? 'team_3v3' : 'ffa';
+
     const roster: RosterEntry[] = [{ slot: 'red', robotId: this.playerSpec.id }];
     const pool = [
       this.opponentSpec.id,
       ...ROBOT_CATALOG.map((r) => r.id).filter((id) => id !== this.opponentSpec.id),
     ];
-    for (let i = 1; i < this.aiCount; i++) {
+    for (let i = 1; i < count; i++) {
       roster.push({
         slot: ALL_SLOTS[i],
         robotId: pool[(i - 1) % pool.length],
       });
     }
-    return roster;
+    return { roster, matchFormat };
   }
 
   private async handleStartButton(): Promise<void> {
     this.fx.unlockAudio();
     if (this.mode === 'training') {
-      await this.startMatchWithRoster([{ slot: 'red', robotId: this.playerSpec.id }]);
+      await this.startMatchWithRoster([{ slot: 'red', robotId: this.playerSpec.id }], 'ffa');
       return;
     }
 
     if (this.mode === 'ai') {
-      await this.startMatchWithRoster(this.buildAiRoster());
+      const setup = this.buildAiSetup();
+      await this.startMatchWithRoster(setup.roster, setup.matchFormat);
       return;
     }
 
     if (this.mp.isHost()) {
       const players = this.mp.getPlayers();
-      if (players.length < 2) {
-        this.ui.setPvpStatus('Нужно минимум 2 игрока (или запустите «Бой с ИИ»).');
+      const fmt = this.mp.getMatchFormat();
+      const readiness = this.getPvpStartReadiness(players, fmt);
+      if (!readiness.canStart) {
+        this.ui.setPvpStatus(
+          players.length < 2
+            ? 'Нужно минимум 2 игрока (или запустите «Бой с ИИ»).'
+            : 'Нельзя начать: не все участники нажали «Готово»!',
+        );
         return;
       }
-      this.mp.sendStartMatch(players, this.arenaId);
-      await this.startMatchWithRoster(players);
+      this.mp.sendStartMatch(players, this.arenaId, fmt);
+      await this.startMatchWithRoster(players, fmt);
     } else if (this.mp.isConnected()) {
-      this.ui.setPvpStatus('Вы подключены как гость — дождитесь старта от хоста.');
+      this.ui.setPvpStatus('Вы подключены как гость — нажмите «Готово» и дождитесь старта хоста.');
     } else {
       this.ui.setPvpStatus('Сначала создайте комнату или войдите по коду!');
     }
   }
 
-  private async startMatchWithRoster(roster: RosterEntry[]): Promise<void> {
+  private async startMatchWithRoster(roster: RosterEntry[], matchFormat: MatchFormat = 'ffa'): Promise<void> {
     this.input.clearDisconnectFailsafe();
     this.latestRemoteState = null;
     this.remoteInputs = {};
     this.activeRoster = roster;
+    this.currentMatchFormat = matchFormat;
+
+    this.physics.setTeamMode(isTeamFormat(matchFormat));
 
     this.aiControllers = {};
     if (this.mode === 'ai') {
@@ -383,11 +476,12 @@ class SimulatorApp {
     this.match.start(
       this.mode,
       roster.map((r) => r.slot),
+      matchFormat,
     );
     this.ui.showMatchHud();
 
     const localSlot = this.getLocalSlot();
-    const cam: CameraMode = localSlot === 'blue' || localSlot === 'green' ? 'booth2' : 'booth1';
+    const cam: CameraMode = getSlotTeam(localSlot) === 'B' ? 'booth2' : 'booth1';
     this.cameraRig.setMode(cam);
     this.ui.setActiveCameraButton(cam);
   }
@@ -397,6 +491,10 @@ class SimulatorApp {
     this.fx.updateSpinnerHum(0);
     this.arenaBuild.signalColumn.setState('red');
     this.ui.showMenu();
+    if (this.mode === 'pvp' && this.mp.isConnected()) {
+      const code = this.mp.getRoomCode() ?? '----';
+      this.renderRoomRoster(code, this.mp.getPlayers(), this.mp.isHost(), this.mp.getMatchFormat());
+    }
   }
 
   private clearVisuals(): void {
@@ -429,7 +527,7 @@ class SimulatorApp {
       const wrapper = new THREE.Group();
       wrapper.add(model.root);
       const spawn = this.getCornerSpawn(entry.slot);
-      const spawnY = spec.dimensions.height * 0.48 + 0.03;
+      const spawnY = Math.max(0.14, -model.lowestColliderY + 0.03);
       wrapper.position.set(spawn.pos[0], spawnY, spawn.pos[2]);
       wrapper.rotation.y = spawn.yaw;
       this.dynamicGroup.add(wrapper);
@@ -440,6 +538,11 @@ class SimulatorApp {
         spec,
         new THREE.Vector3(spawn.pos[0], spawnY, spawn.pos[2]),
         spawn.yaw,
+        {
+          chassis: model.chassisCollider,
+          wheels: model.wheelColliders,
+          lowestY: model.lowestColliderY,
+        },
       );
     }
 
@@ -449,21 +552,30 @@ class SimulatorApp {
       try {
         const coneTemplate = await loadPropGlb('/models/training_cone.glb');
         if (myGen !== this.spawnGen) return;
-        const coneCoords: Array<[number, number]> = this.arenaBuild.config.hasObstacles
-          ? [
-              [-3.6, -1.2],
-              [-1.4, -3.5],
-              [1.4, 3.5],
-              [3.6, 1.2],
-              [-3.6, 1.2],
-            ]
-          : [
-              [-1.2, -1.0],
-              [0.0, 0.0],
-              [1.2, 1.0],
-              [-1.5, 1.5],
-              [1.5, -1.5],
-            ];
+        const coneCoords: Array<[number, number]> =
+          this.arenaBuild.config.halfSize >= 8
+            ? [
+                [-5.5, -1.8],
+                [-2.2, -5.2],
+                [2.2, 5.2],
+                [5.5, 1.8],
+                [-5.5, 1.8],
+              ]
+            : this.arenaBuild.config.hasObstacles
+              ? [
+                  [-3.6, -1.2],
+                  [-1.4, -3.5],
+                  [1.4, 3.5],
+                  [3.6, 1.2],
+                  [-3.6, 1.2],
+                ]
+              : [
+                  [-1.2, -1.0],
+                  [0.0, 0.0],
+                  [1.2, 1.0],
+                  [-1.5, 1.5],
+                  [1.5, -1.5],
+                ];
         for (const [cx, cz] of coneCoords) {
           const clone = coneTemplate.clone();
           this.dynamicGroup.add(clone);
@@ -473,7 +585,12 @@ class SimulatorApp {
         const dummyMesh = await loadPropGlb('/models/target_dummy.glb');
         if (myGen !== this.spawnGen) return;
         this.dynamicGroup.add(dummyMesh);
-        const dummyCoord = this.arenaBuild.config.hasObstacles ? [3.5, 3.5] : [1.8, 1.8];
+        const dummyCoord =
+          this.arenaBuild.config.halfSize >= 8
+            ? [5.6, 5.6]
+            : this.arenaBuild.config.hasObstacles
+              ? [3.5, 3.5]
+              : [1.8, 1.8];
         this.physics.spawnProp('dummy', dummyMesh, new THREE.Vector3(dummyCoord[0], 0.2, dummyCoord[1]));
       } catch {
         // fallback if prop loading fails
@@ -506,7 +623,8 @@ class SimulatorApp {
     }
 
     if (vis.model.sawDiscNode) {
-      vis.model.sawDiscNode.rotation.x = vis.spec.id === 'sawblaze' ? -snap.wAngle : snap.wAngle;
+      vis.model.sawDiscNode.rotation.x =
+        vis.spec.id === 'sawblaze' || vis.spec.id === 'skorpion_hs' ? -snap.wAngle : snap.wAngle;
     }
 
     if (vis.model.weaponNode) {
@@ -523,10 +641,14 @@ class SimulatorApp {
           (vis.model.weaponNode.userData.restZ as number) - snap.wLift * 0.28;
       } else if (vis.spec.id === 'sawblaze') {
         vis.model.weaponNode.rotation.x = 0.55 - snap.wLift;
+      } else if (vis.spec.id === 'skorpion_hs') {
+        vis.model.weaponNode.rotation.x = 0.38 - snap.wLift;
       } else if (vis.spec.id === 'shatter') {
-        vis.model.weaponNode.rotation.x = 1.05 - snap.wLift;
+        vis.model.weaponNode.rotation.x = 1.15 - snap.wLift;
       } else if (vis.spec.id === 'quantum') {
         vis.model.weaponNode.rotation.x = 0.18 - snap.wLift;
+      } else if (vis.spec.id === 'mamont_cr') {
+        vis.model.weaponNode.rotation.x = 0.16 - snap.wLift;
       } else if (
         vis.spec.weaponType === 'hammer' ||
         vis.spec.weaponType === 'hammersaw' ||
@@ -650,11 +772,12 @@ class SimulatorApp {
       const allRobots = this.physics.getAllRobots();
 
       if (this.mode === 'ai' && this.match.isDriveAllowed()) {
+        const teamMode = isTeamFormat(this.currentMatchFormat);
         for (const r of allRobots) {
           if (r.id === 'red') continue;
           const ai = this.aiControllers[r.id];
           if (ai) {
-            inputs[r.id] = ai.computeInput(r, allRobots, 0, dt, this.arenaBuild.config.pillars);
+            inputs[r.id] = ai.computeInput(r, allRobots, 0, dt, this.arenaBuild.config.pillars, teamMode);
           }
         }
       } else if (this.mode === 'pvp') {
@@ -677,7 +800,7 @@ class SimulatorApp {
         this.fx.playImpactSound(imp.energyJ);
       }
 
-      hudState = this.match.update(dt, this.physics);
+      hudState = this.match.update(dt, this.physics, this.arenaBuild.config.halfSize);
       this.arenaBuild.signalColumn.setState(hudState.signalLight);
 
       const transforms: Partial<Record<SlotId, TransformSnapshot>> = {};

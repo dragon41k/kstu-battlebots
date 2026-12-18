@@ -82,10 +82,47 @@ body,
 .team-card.blue { border-right: 4px solid var(--blue); }
 .team-card.green { border-left: 4px solid var(--green); }
 .team-card.yellow { border-right: 4px solid var(--amber); }
+.team-card.purple { border-left: 4px solid #a855f7; }
+.team-card.cyan { border-right: 4px solid #06b6d4; }
 .team-card.eliminated { opacity: 0.45; }
 
 .bar-fill.green { background: linear-gradient(90deg, #16a34a, #4ade80); }
 .bar-fill.yellow { background: linear-gradient(90deg, #ca8a04, #facc15); }
+.bar-fill.purple { background: linear-gradient(90deg, #9333ea, #c084fc); }
+
+.team-group-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 8px;
+  border-radius: 5px;
+  width: fit-content;
+}
+.team-group-label.team-a {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+.team-group-label.team-b {
+  align-self: flex-end;
+  background: rgba(59, 130, 246, 0.2);
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  color: #93c5fd;
+}
+
+.hud-teams.compact-3 {
+  gap: 4px;
+}
+.hud-teams.compact-3 .team-card {
+  padding: 4px 8px;
+}
+.hud-teams.compact-3 .bar-track {
+  height: 6px;
+}
+.hud-teams.compact-3 .bar-track.energy {
+  height: 3px;
+  margin-top: 2px;
+}
 
 .team-header {
   display: flex;
@@ -393,8 +430,33 @@ select {
 }
 
 .pvp-status {
-  font-size: 12px;
+  font-size: 11px;
   color: #93c5fd;
+  line-height: 1.3;
+  max-height: 34px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pvp-lobby-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pvp-lobby-bar label.inline-field {
+  flex: 1;
+}
+
+.pvp-ready-btn {
+  min-width: 110px;
+}
+
+.pvp-ready-btn.ready-active {
+  background: rgba(22, 163, 74, 0.35);
+  border-color: #4ade80;
+  color: #bbf7d0;
 }
 
 .controls-hint {
@@ -541,6 +603,12 @@ code {
   padding: 9px 22px;
 }
 
+.btn.launch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: grayscale(0.45);
+}
+
 /* CALIBRATION MODAL */
 .cal-panel {
   width: min(820px, 100%);
@@ -659,29 +727,43 @@ code {
 
 .touch-controls {
   position: fixed;
-  left: max(14px, env(safe-area-inset-left));
-  right: max(14px, env(safe-area-inset-right));
-  bottom: max(14px, env(safe-area-inset-bottom));
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-end;
+  inset: 0;
   pointer-events: none;
   z-index: 15;
 }
 
+.stick-zone {
+  position: fixed;
+  left: 0;
+  top: 70px;
+  bottom: 0;
+  width: 52vw;
+  pointer-events: auto;
+  touch-action: none;
+  z-index: 14;
+}
+
 .stick-base {
-  position: relative;
-  width: 132px;
-  height: 132px;
+  position: fixed;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: 128px;
+  height: 128px;
   border-radius: 50%;
   background: radial-gradient(circle, rgba(30, 41, 59, 0.55) 0%, rgba(11, 15, 23, 0.78) 100%);
   border: 2px solid rgba(148, 163, 184, 0.4);
   backdrop-filter: blur(6px);
-  pointer-events: auto;
-  touch-action: none;
+  pointer-events: none;
+  opacity: 0.45;
+  transition: opacity 0.12s ease;
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.stick-base.active {
+  opacity: 1;
+  border-color: rgba(96, 165, 250, 0.85);
 }
 
 .stick-crosshair {
@@ -704,11 +786,15 @@ code {
 }
 
 .touch-actions {
+  position: fixed;
+  right: max(14px, env(safe-area-inset-right));
+  bottom: max(14px, env(safe-area-inset-bottom));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
   pointer-events: auto;
+  z-index: 15;
 }
 
 .touch-sub-row {
@@ -1073,13 +1159,9 @@ code {
     font-size: 11px;
   }
 
-  .touch-controls {
-    left: max(8px, env(safe-area-inset-left));
-    right: max(8px, env(safe-area-inset-right));
-    bottom: max(8px, env(safe-area-inset-bottom));
-  }
-
   .stick-base {
+    left: max(12px, env(safe-area-inset-left));
+    bottom: max(12px, env(safe-area-inset-bottom));
     width: 96px;
     height: 96px;
   }
@@ -1094,7 +1176,16 @@ code {
   }
 
   .touch-actions {
+    right: max(8px, env(safe-area-inset-right));
+    bottom: max(8px, env(safe-area-inset-bottom));
     gap: 5px;
+  }
+
+  .hud-teams.compact-3 .team-card {
+    padding: 3px 5px;
+  }
+  .hud-teams.compact-3 .telemetry-row {
+    display: none;
   }
 
   .touch-sub-row {

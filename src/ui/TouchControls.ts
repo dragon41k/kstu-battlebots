@@ -2,6 +2,7 @@ import { InputManager } from '../input/InputManager';
 
 export class TouchControls {
   private container = document.getElementById('touch-controls')!;
+  private stickZone = document.getElementById('touch-stick-zone')!;
   private stickBase = document.getElementById('touch-stick-base')!;
   private stickKnob = document.getElementById('touch-stick-knob')!;
   private weaponBtn = document.getElementById('btn-touch-weapon')!;
@@ -12,7 +13,9 @@ export class TouchControls {
   private input: InputManager;
   private stickPointerId: number | null = null;
   private weaponPointerId: number | null = null;
-  private readonly maxRadius = 36;
+  private originX = 0;
+  private originY = 0;
+  private readonly maxRadius = 40;
 
   constructor(input: InputManager) {
     this.input = input;
@@ -47,16 +50,31 @@ export class TouchControls {
 
   private resetStick(): void {
     this.stickPointerId = null;
+    this.stickBase.classList.remove('active');
+    this.stickBase.style.left = '';
+    this.stickBase.style.top = '';
+    this.stickBase.style.bottom = '';
     this.stickKnob.style.transform = 'translate(0px, 0px)';
     this.input.setTouchDrive(0, 0);
   }
 
+  private placeDynamicStickOrigin(clientX: number, clientY: number): void {
+    const half = (this.stickBase.offsetWidth || 96) / 2;
+    const minX = half + 6;
+    const maxX = Math.max(minX, window.innerWidth * 0.54 - half);
+    const minY = 76 + half;
+    const maxY = Math.max(minY, window.innerHeight - half - 6);
+    this.originX = Math.min(maxX, Math.max(minX, clientX));
+    this.originY = Math.min(maxY, Math.max(minY, clientY));
+    this.stickBase.style.left = `${(this.originX - half).toFixed(1)}px`;
+    this.stickBase.style.top = `${(this.originY - half).toFixed(1)}px`;
+    this.stickBase.style.bottom = 'auto';
+    this.stickBase.classList.add('active');
+  }
+
   private updateStickFromPointer(clientX: number, clientY: number): void {
-    const rect = this.stickBase.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    let dx = clientX - cx;
-    let dy = clientY - cy;
+    let dx = clientX - this.originX;
+    let dy = clientY - this.originY;
     const dist = Math.hypot(dx, dy);
     if (dist > this.maxRadius) {
       const scale = this.maxRadius / dist;
@@ -73,19 +91,20 @@ export class TouchControls {
   }
 
   private bindEvents(): void {
-    this.stickBase.addEventListener('pointerdown', (e) => {
+    this.stickZone.addEventListener('pointerdown', (e) => {
       if (this.stickPointerId !== null) return;
       e.preventDefault();
       this.stickPointerId = e.pointerId;
       try {
-        this.stickBase.setPointerCapture(e.pointerId);
+        this.stickZone.setPointerCapture(e.pointerId);
       } catch {
         // ignore if unsupported
       }
+      this.placeDynamicStickOrigin(e.clientX, e.clientY);
       this.updateStickFromPointer(e.clientX, e.clientY);
     });
 
-    this.stickBase.addEventListener('pointermove', (e) => {
+    this.stickZone.addEventListener('pointermove', (e) => {
       if (e.pointerId !== this.stickPointerId) return;
       e.preventDefault();
       this.updateStickFromPointer(e.clientX, e.clientY);
@@ -95,9 +114,9 @@ export class TouchControls {
       if (e.pointerId !== this.stickPointerId) return;
       this.resetStick();
     };
-    this.stickBase.addEventListener('pointerup', endStick);
-    this.stickBase.addEventListener('pointercancel', endStick);
-    this.stickBase.addEventListener('lostpointercapture', () => this.resetStick());
+    this.stickZone.addEventListener('pointerup', endStick);
+    this.stickZone.addEventListener('pointercancel', endStick);
+    this.stickZone.addEventListener('lostpointercapture', () => this.resetStick());
 
     this.weaponBtn.addEventListener('pointerdown', (e) => {
       if (this.weaponPointerId !== null) return;

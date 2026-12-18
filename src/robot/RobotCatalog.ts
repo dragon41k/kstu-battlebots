@@ -106,7 +106,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'ala_too_e',
-    name: 'АЛА-ТОО-E',
+    name: 'МУСЛИМ',
     subtitle: 'Эггбитер-спиннер · 88 кг · 14,5 кДж · Быстрый',
     weaponType: 'vert_spinner',
     modelUrl: '/models/robot_eggbeater.glb',
@@ -189,7 +189,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'sokol_ts',
-    name: 'СОКОЛ-TS',
+    name: 'МАКСАТ',
     subtitle: 'Двойной верт. диск · 60 кг · 11,5 кДж · Быстрый',
     weaponType: 'vert_spinner',
     modelUrl: '/models/robot_twin_spinner.glb',
@@ -209,7 +209,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'iskra_fl',
-    name: 'ИСКРА-FL',
+    name: 'ТИМУР',
     subtitle: 'Огнемёт + клин · 68 кг · 18 DPS · Перегрев',
     weaponType: 'flamethrower',
     modelUrl: '/models/robot_flamethrower.glb',
@@ -230,7 +230,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'strela_dr',
-    name: 'СТРЕЛА-DR',
+    name: 'АСАНКА',
     subtitle: 'Таран-рывок с копьём · 64 кг · 400 Н·с',
     weaponType: 'dash_ram',
     modelUrl: '/models/robot_dash_ram.glb',
@@ -362,7 +362,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   // === 17..26: 10 ЛЕГЕНДАРНЫХ РОБОТОВ BATTLEBOTS ===
   {
     id: 'tombstone',
-    name: 'Tombstone',
+    name: 'ЭЛЬДАР',
     subtitle: 'Горизонтальный мега-бар · 118 кг · 23,0 кДж · Отдача 1.65×',
     weaponType: 'horiz_spinner',
     modelUrl: '/models/tombstone.glb',
@@ -470,7 +470,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'quantum',
-    name: 'Quantum',
+    name: 'MEGAGANDON',
     subtitle: 'Клешня-крашер · 115 кг · 20 HP + DoT · захват 1.65 с',
     weaponType: 'crusher',
     modelUrl: '/models/quantum.glb',
@@ -515,7 +515,7 @@ export const ROBOT_CATALOG: RobotSpec[] = [
   },
   {
     id: 'huge',
-    name: 'HUGE',
+    name: 'ДЕГРОИД',
     subtitle: 'Гигантские колёса + лезвие · 104 кг · 15,0 кДж',
     weaponType: 'vert_spinner',
     modelUrl: '/models/huge.glb',

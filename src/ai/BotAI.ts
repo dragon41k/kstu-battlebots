@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { ArenaPillarSpec } from '../arena/KstuArena';
 import { PhysicsRobot } from '../physics/PhysicsWorld';
-import { ControlInput } from '../types';
+import { ControlInput, getSlotTeam } from '../types';
 
 export class BotAI {
   private backOffTimer = 0;
@@ -13,8 +13,11 @@ export class BotAI {
     pinSec: number,
     dt: number,
     pillars: ArenaPillarSpec[] = [],
+    teamMode = false,
   ): ControlInput {
-    const alive = opponents.filter((o) => o.id !== self.id && o.hp > 0);
+    const alive = opponents.filter(
+      (o) => o.id !== self.id && o.hp > 0 && (!teamMode || getSlotTeam(o.id) !== getSlotTeam(self.id)),
+    );
     if (alive.length === 0 || self.hp <= 0) {
       return { throttle: 0, steer: 0, weapon: 0, invertDrive: false, failsafe: false, selfRight: false };
     }

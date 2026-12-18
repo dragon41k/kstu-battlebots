@@ -4,11 +4,31 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { RobotSpec } from '../types';
 import { KSTU_MAX_DIM_XZ, KSTU_MAX_DIM_Y } from './RobotCatalog';
 
+export interface WheelColliderSpec {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  halfWidth: number;
+}
+
+export interface ChassisColliderSpec {
+  cx: number;
+  cy: number;
+  cz: number;
+  hx: number;
+  hy: number;
+  hz: number;
+}
+
 export interface LoadedRobotModel {
   root: THREE.Group;
   wheels: THREE.Object3D[];
   leftWheels: THREE.Object3D[];
   rightWheels: THREE.Object3D[];
+  wheelColliders: WheelColliderSpec[];
+  chassisCollider: ChassisColliderSpec | null;
+  lowestColliderY: number;
   weaponNode: THREE.Object3D | null;
   sawDiscNode: THREE.Object3D | null;
   beaconMaterials: THREE.MeshStandardMaterial[];
@@ -126,14 +146,21 @@ function collectAnimatedParts(
     let pivotWorld: THREE.Vector3;
     if (target.position.lengthSq() > 1e-4) {
       pivotWorld = target.getWorldPosition(new THREE.Vector3());
+    } else if (spec.id === 'bastion_lf') {
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.max.y - 0.025, box.max.z - 0.03);
     } else if (spec.weaponType === 'flipper' || spec.weaponType === 'wedge' || spec.weaponType === 'lifter' || spec.weaponType === 'lifter_spinner') {
       pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.02, box.max.z - 0.04);
     } else if (spec.weaponType === 'hammer' || spec.weaponType === 'hammersaw' || spec.weaponType === 'crusher') {
-      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.03, box.max.z - 0.04);
+      pivotWorld = new THREE.Vector3(centerWorld.x, box.min.y + 0.035, box.max.z - 0.04);
     } else {
       pivotWorld = centerWorld;
     }
     weaponNode = wrapNodeInPivot(target, sceneRoot, 'weapon_pivot', pivotWorld);
+    if (spec.id === 'shatter') {
+      // Extend hammer arm forward so head lands cleanly in front of Shatter's wedge
+      target.scale.z = 1.42;
+      target.updateMatrixWorld(true);
+    }
   }
 
   let sawDiscNode: THREE.Object3D | null = null;
@@ -237,11 +264,118 @@ export async function loadRobotModelFromUrl(
     }
   }
 
+  if (spec.id === 'hydra') {
+    if (weaponNode) {
+      weaponNode.position.y += 0.015;
+    }
+    const isUnderWeapon = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (cur === weaponNode) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+    gltf.scene.traverse((node) => {
+      if (!(node as THREE.Mesh).isMesh) return;
+      const mesh = node as THREE.Mesh;
+      const inWeapon = isUnderWeapon(mesh);
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m instanceof THREE.MeshStandardMaterial) {
+          const mn = m.name.toLowerCase();
+          if (mn.includes('hydra_dark')) {
+            m.color.setHex(0x1e293b);
+            m.metalness = 0.45;
+            m.roughness = 0.45;
+          } else if (mn.includes('hydra_lime')) {
+            m.metalness = 0.3;
+            m.roughness = 0.35;
+          } else if (mn.includes('hydra_purple')) {
+            m.color.setHex(0x7e22ce);
+            m.metalness = 0.38;
+            m.roughness = 0.38;
+          }
+          if (inWeapon) {
+            m.polygonOffset = true;
+            m.polygonOffsetFactor = -2;
+            m.polygonOffsetUnits = -2;
+            m.side = THREE.DoubleSide;
+          }
+          m.needsUpdate = true;
+        }
+      }
+    });
+  }
+
+  root.updateMatrixWorld(true);
+  const invRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
+
+  const wheelColliders: WheelColliderSpec[] = wheels.map((w) => {
+    const box = new THREE.Box3().setFromObject(w).applyMatrix4(invRoot);
+    const c = box.getCenter(new THREE.Vector3());
+    const sz = box.getSize(new THREE.Vector3());
+    return {
+      x: c.x,
+      y: c.y,
+      z: c.z,
+      radius: Math.max(0.04, Math.max(sz.y, sz.z) * 0.5),
+      halfWidth: Math.max(0.02, sz.x * 0.5),
+    };
+  });
+
+  let rawChassisBox: THREE.Box3 | null = null;
+  gltf.scene.traverse((node) => {
+    if (node.name.toLowerCase() === 'chassis' && !rawChassisBox) {
+      rawChassisBox = new THREE.Box3().setFromObject(node).applyMatrix4(invRoot);
+    }
+  });
+
+  let chassisCollider: ChassisColliderSpec | null = null;
+  if (rawChassisBox) {
+    const cb = rawChassisBox as THREE.Box3;
+    const minWheelBottom =
+      wheelColliders.length > 0 ? Math.min(...wheelColliders.map((wc) => wc.y - wc.radius)) : cb.min.y;
+    const c = cb.getCenter(new THREE.Vector3());
+    const sz = cb.getSize(new THREE.Vector3());
+    let minY = cb.min.y;
+    let maxY = Math.max(cb.max.y, minY + 0.08);
+    let hx = Math.max(0.12, sz.x * 0.48);
+    let hz = Math.max(0.12, sz.z * 0.48);
+
+    if (spec.highClearance) {
+      hx = Math.min(hx, 0.22);
+    } else if (wheelColliders.length > 0) {
+      minY = Math.max(cb.min.y, minWheelBottom + 0.018);
+      maxY = Math.max(cb.max.y, minY + 0.08);
+      hx *= 0.94;
+      hz *= 0.95;
+    }
+    chassisCollider = {
+      cx: c.x,
+      cy: (minY + maxY) * 0.5,
+      cz: c.z,
+      hx,
+      hy: (maxY - minY) * 0.5,
+      hz,
+    };
+  }
+
+  const lowestColliderY =
+    wheelColliders.length > 0
+      ? Math.min(...wheelColliders.map((wc) => wc.y - wc.radius))
+      : chassisCollider
+        ? chassisCollider.cy - chassisCollider.hy
+        : -spec.dimensions.height * 0.48;
+
   return {
     root,
     wheels,
     leftWheels,
     rightWheels,
+    wheelColliders,
+    chassisCollider,
+    lowestColliderY,
     weaponNode,
     sawDiscNode,
     beaconMaterials,
@@ -269,6 +403,9 @@ export async function loadCustomRobotFile(file: File, spec: RobotSpec): Promise<
       wheels: [],
       leftWheels: [],
       rightWheels: [],
+      wheelColliders: [],
+      chassisCollider: null,
+      lowestColliderY: -spec.dimensions.height * 0.48,
       weaponNode: null,
       sawDiscNode: null,
       beaconMaterials: [],

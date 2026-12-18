@@ -8,6 +8,9 @@ import {
   ArenaId,
   CameraMode,
   GameMode,
+  getSlotTeam,
+  isTeamFormat,
+  MatchFormat,
   MatchHudState,
   MixerMode,
   RobotSpec,
@@ -16,6 +19,8 @@ import {
   SlotId,
 } from '../types';
 import { TouchControls } from './TouchControls';
+
+export type AiPreset = '2' | '3' | '4' | '2v2' | '6' | '3v3';
 
 export interface UIHandlers {
   onStartMatch: () => void;
@@ -29,13 +34,15 @@ export interface UIHandlers {
   onToggleMute: () => boolean;
   onSelectArena: (arenaId: ArenaId) => void;
   onSelectMode: (mode: GameMode) => void;
-  onSelectAiCount: (count: 2 | 3 | 4) => void;
+  onSelectAiPreset: (preset: AiPreset) => void;
   onSelectPlayerRobot: (robotId: string) => void;
   onSelectOpponentRobot: (robotId: string) => void;
   onCustomModelSelected: (file: File) => Promise<void>;
   onCustomJsonSelected: (file: File) => Promise<void>;
   onCreateRoom: (serverUrl: string) => void;
   onJoinRoom: (serverUrl: string, code: string) => void;
+  onTogglePvpReady: () => void;
+  onSelectPvpFormat: (format: MatchFormat) => void;
 }
 
 export class UIManager {
@@ -96,15 +103,18 @@ export class UIManager {
         btn.classList.add('active');
         document.getElementById('ai-options')!.classList.toggle('hidden', mode !== 'ai');
         document.getElementById('pvp-options')!.classList.toggle('hidden', mode !== 'pvp');
+        if (mode !== 'pvp') {
+          this.setLaunchButtonState(true);
+        }
         this.handlers.onSelectMode(mode);
       });
     });
 
-    // AI count selector (2, 3, 4)
+    // AI preset selector (2, 3, 4, 2v2, 6, 3v3)
     const aiCountSelect = document.getElementById('ai-count-select') as HTMLSelectElement;
     aiCountSelect.addEventListener('change', () => {
-      const val = Number(aiCountSelect.value);
-      this.handlers.onSelectAiCount(val === 4 ? 4 : val === 3 ? 3 : 2);
+      const val = aiCountSelect.value as AiPreset;
+      this.handlers.onSelectAiPreset(val);
     });
 
     // Opponent select
@@ -344,6 +354,13 @@ export class UIManager {
       const code = (document.getElementById('pvp-room-code') as HTMLInputElement).value.trim().toUpperCase();
       this.handlers.onJoinRoom(url, code);
     });
+    document.getElementById('btn-pvp-ready')?.addEventListener('click', () => {
+      this.handlers.onTogglePvpReady();
+    });
+    const pvpFormatSelect = document.getElementById('pvp-format-select') as HTMLSelectElement | null;
+    pvpFormatSelect?.addEventListener('change', () => {
+      this.handlers.onSelectPvpFormat(pvpFormatSelect.value as MatchFormat);
+    });
 
     // Result modal buttons
     document.getElementById('btn-rematch')!.addEventListener('click', () => {
@@ -392,6 +409,53 @@ export class UIManager {
     document.getElementById('pvp-status')!.textContent = text;
   }
 
+  private setLaunchButtonState(enabled: boolean, label = 'В БОЙ'): void {
+    const btn = document.getElementById('btn-start-match') as HTMLButtonElement | null;
+    if (!btn) return;
+    btn.disabled = !enabled;
+    btn.textContent = label;
+  }
+
+  updatePvpLobbyControls(opts: {
+    inRoom: boolean;
+    isHost: boolean;
+    localReady: boolean;
+    canStart: boolean;
+    startBlockReason?: string;
+    matchFormat: MatchFormat;
+  }): void {
+    const bar = document.getElementById('pvp-lobby-bar');
+    const formatWrap = document.getElementById('pvp-format-wrap');
+    const formatSelect = document.getElementById('pvp-format-select') as HTMLSelectElement | null;
+    const readyBtn = document.getElementById('btn-pvp-ready') as HTMLButtonElement | null;
+    if (!bar || !formatWrap || !readyBtn) return;
+
+    bar.classList.toggle('hidden', !opts.inRoom);
+    if (!opts.inRoom) {
+      this.setLaunchButtonState(true);
+      return;
+    }
+
+    formatWrap.classList.toggle('hidden', !opts.isHost);
+    if (formatSelect && formatSelect.value !== opts.matchFormat) {
+      formatSelect.value = opts.matchFormat;
+    }
+
+    readyBtn.classList.toggle('hidden', opts.isHost);
+    if (!opts.isHost) {
+      readyBtn.classList.toggle('ready-active', opts.localReady);
+      readyBtn.textContent = opts.localReady ? '✅ Готово' : 'Готово';
+    }
+
+    if (this.selectedMode === 'pvp') {
+      if (opts.isHost) {
+        this.setLaunchButtonState(opts.canStart, opts.canStart ? 'В БОЙ' : opts.startBlockReason ?? 'ЖДЁМ ГОТОВНОСТЬ');
+      } else {
+        this.setLaunchButtonState(false, 'ЖДЁМ ХОСТА');
+      }
+    }
+  }
+
   setActiveCameraButton(mode: CameraMode): void {
     this.currentCameraMode = mode;
     document.querySelectorAll<HTMLButtonElement>('#cam-bar button').forEach((btn) => {
@@ -428,8 +492,8 @@ export class UIManager {
     document.getElementById('btn-tapout')!.classList.toggle('hidden', isTraining);
   }
 
-  private ensureSlotCards(slots: SlotId[]): void {
-    const key = slots.join(',');
+  private ensureSlotCards(slots: SlotId[], matchFormat: MatchFormat = 'ffa'): void {
+    const key = `${matchFormat}:${slots.join(',')}`;
     if (key === this.renderedSlotsKey) return;
     this.renderedSlotsKey = key;
 
@@ -437,6 +501,24 @@ export class UIManager {
     const rightContainer = document.getElementById('hud-teams-right')!;
     leftContainer.innerHTML = '';
     rightContainer.innerHTML = '';
+
+    const leftSlots = slots.filter((s) => getSlotTeam(s) === 'A');
+    const rightSlots = slots.filter((s) => getSlotTeam(s) === 'B');
+    const isThree = leftSlots.length >= 3 || rightSlots.length >= 3;
+    leftContainer.classList.toggle('compact-3', isThree);
+    rightContainer.classList.toggle('compact-3', isThree);
+
+    if (isTeamFormat(matchFormat)) {
+      const lblA = document.createElement('div');
+      lblA.className = 'team-group-label team-a';
+      lblA.textContent = 'КОМАНДА А';
+      leftContainer.appendChild(lblA);
+
+      const lblB = document.createElement('div');
+      lblB.className = 'team-group-label team-b';
+      lblB.textContent = 'КОМАНДА Б';
+      rightContainer.appendChild(lblB);
+    }
 
     const makeCard = (slot: SlotId): HTMLElement => {
       const energyFillClass = slot === 'red' || slot === 'yellow' ? 'amber' : 'cyan';
@@ -461,7 +543,7 @@ export class UIManager {
 
     for (const slot of slots) {
       const card = makeCard(slot);
-      if (slot === 'red' || slot === 'green') {
+      if (getSlotTeam(slot) === 'A') {
         leftContainer.appendChild(card);
       } else {
         rightContainer.appendChild(card);
@@ -505,7 +587,7 @@ export class UIManager {
     document.getElementById('hud-signal-text')!.textContent =
       state.signalLight === 'green' ? 'БОЙ' : state.signalLight === 'yellow' ? 'ГОТОВНОСТЬ' : 'СТОП';
 
-    this.ensureSlotCards(state.activeSlots);
+    this.ensureSlotCards(state.activeSlots, state.matchFormat ?? 'ffa');
     for (const slot of state.activeSlots) {
       const t = state.robots[slot];
       if (t) this.updateSlotCard(t);
@@ -552,7 +634,11 @@ export class UIManager {
     if (!this.resultEl.classList.contains('hidden') || !state.result) return;
     const res = state.result;
     document.getElementById('result-title')!.textContent =
-      res.winner === 'draw' ? 'НИЧЬЯ' : `ПОБЕДА: ${SLOT_LABELS[res.winner].toUpperCase()} УГОЛ`;
+      res.winner === 'draw'
+        ? 'НИЧЬЯ'
+        : res.winnerTeam
+          ? `ПОБЕДА: КОМАНДА ${res.winnerTeam === 'A' ? 'А (КРАСНЫЕ)' : 'Б (СИНИЕ)'}`
+          : `ПОБЕДА: ${SLOT_LABELS[res.winner].toUpperCase()} УГОЛ`;
     document.getElementById('result-reason')!.textContent = res.reason;
 
     const judgesEl = document.getElementById('result-judges')!;

@@ -12,13 +12,13 @@ export class CameraRig {
   private arena: ArenaConfig = getArenaConfig('expanded_obstacles');
 
   constructor(domElement: HTMLElement) {
-    this.camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.1, 100);
+    this.camera = new THREE.PerspectiveCamera(54, window.innerWidth / window.innerHeight, 0.1, 140);
     this.camera.position.set(0, 2.5, -this.arena.boothZ);
 
     this.controls = new OrbitControls(this.camera, domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.maxDistance = 24;
+    this.controls.maxDistance = 32;
     this.controls.minDistance = 1.5;
     this.controls.maxPolarAngle = Math.PI * 0.48;
     this.controls.enabled = false;
@@ -51,7 +51,7 @@ export class CameraRig {
     this.mode = next;
     this.controls.enabled = next === 'free';
 
-    const boothY = this.arena.hasObstacles ? 2.75 : 2.25;
+    const boothY = this.arena.halfSize >= 8 ? 3.4 : this.arena.hasObstacles ? 2.75 : 2.25;
     if (next === 'booth1') {
       this.camera.position.set(0, boothY, -this.arena.boothZ);
     } else if (next === 'booth2') {
